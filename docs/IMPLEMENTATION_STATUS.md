@@ -63,3 +63,20 @@ No migration or production resource was changed. No secret value is stored in so
 - A Supabase database test environment or accessible PostgreSQL instance is required to execute pgTAP RLS tests.
 - Live RetailOS mapping requires read-only project verification and explicit approval for an integration migration.
 - Provider credentials are required for real payment, notification and AI operations.
+
+## Live deployment evidence
+
+- Frontend: `https://nynsa-tech-platform.vercel.app`
+- Backend: `https://nynsa-tech-api.onrender.com`
+- GitHub: `https://github.com/fanboysfc-cmyk/nynsa-tech`
+- Supabase project: `nynsa-tech` (`wnateoibgzgrvmwzkpph`)
+- Frontend root: HTTP 200.
+- Render `/health`: HTTP 200.
+- Render `/api/v1/health`: HTTP 200.
+- Render `/api/v1/ready`: HTTP 200 and reports database reachable.
+- Vercel `/api/v1/health`, `/api/v1/ready`, and `/api/v1/public/auth-config`: HTTP 200.
+- Invalid live login: HTTP 401 with a generic auth error.
+- Invalid live refresh: HTTP 401 with a generic session-expired error.
+- Platform migration: applied successfully to the new Supabase project.
+- Live rollback-only RLS test: Tenant A saw exactly one of two test businesses.
+- `anon` direct access: PostgreSQL permission denied.
