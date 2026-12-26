@@ -3,182 +3,157 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>NYNSA TECH</title>
+  <meta name="theme-color" content="#102D25">
+  <title>NYNSA TECH | Secure Portal</title>
   <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/assets/styles.css">
 </head>
 <body>
-  <header class="topbar">
-    <a class="brand" href="/" aria-label="NYNSA TECH home">
-      <span class="brand-mark" aria-hidden="true">N</span>
-      <span>NYNSA TECH</span>
-    </a>
-    <nav class="top-actions" aria-label="Primary">
-      <button class="button ghost" id="open-notifications" type="button">Notifications</button>
-      <button class="button ghost" id="open-account" type="button">Account</button>
-      <button class="button ghost" id="logout" type="button">Sign out</button>
-      <button class="button ghost" id="open-sign-in" type="button">Sign in</button>
-      <button class="button primary" id="open-register" type="button">Register business</button>
-    </nav>
-  </header>
+  <main class="auth-layout" id="auth-layout">
+    <section class="brand-panel" aria-label="NYNSA TECH">
+      <a class="brand" href="/" aria-label="NYNSA TECH home">
+        <span class="brand-mark" aria-hidden="true">N</span>
+        <span class="brand-name">NYNSA TECH</span>
+      </a>
 
-  <main>
-    <section class="intro" aria-labelledby="page-title">
-      <p class="eyebrow">Choose your portal</p>
-      <h1 id="page-title">NYNSA TECH access</h1>
-      <p class="lede">Sign in to the portal assigned to your account. Administrative authority and business permissions are verified by the platform, never by a portal choice.</p>
-      <div class="portal-grid">
-        <button class="portal-choice" id="open-admin-portal" type="button">
-          <span>Admin Portal</span>
-          <small>Platform administration, approvals and product access</small>
-        </button>
-        <button class="portal-choice" id="open-business-portal" type="button">
-          <span>Business Portal</span>
-          <small>Workspaces, teams, operations and reporting</small>
-        </button>
+      <div class="brand-content">
+        <p class="eyebrow">Unified Technology Platform</p>
+        <h1>Engineering precision for ambitious businesses.</h1>
+        <p class="brand-lede">One secure workspace for RetailOS, AI, web, systems and robotics.</p>
+      </div>
+
+      <div class="brand-footer" aria-label="Platform status">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span>Secure portal</span>
       </div>
     </section>
 
-    <section class="workspace-panel" aria-labelledby="workspace-title">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">Current state</p>
-          <h2 id="workspace-title">Platform workspace</h2>
-        </div>
-        <span class="status" id="api-status">Checking API</span>
-      </div>
-      <div id="workspace-content" class="state-box" aria-live="polite">
-        <p>Sign in or register a local identity to open a workspace.</p>
-      </div>
-    </section>
+    <section class="auth-panel" aria-labelledby="auth-heading">
+      <div class="auth-shell">
+        <header class="auth-header">
+          <span class="secure-label">Protected access</span>
+          <div class="auth-logo-mobile">
+            <span class="brand-mark" aria-hidden="true">N</span>
+            <strong>NYNSA TECH</strong>
+          </div>
+        </header>
 
-    <section class="module-section" aria-labelledby="module-title">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">Product modules</p>
-          <h2 id="module-title">Available to this platform</h2>
+        <div class="auth-content">
+          <p class="eyebrow">Secure portal</p>
+          <h2 id="auth-heading">Welcome back.</h2>
+          <p class="auth-lede">Select your portal to continue to NYNSA TECH.</p>
+
+          <div class="portal-selector" role="radiogroup" aria-label="Portal">
+            <button class="portal-option active" id="choose-administrator" type="button" role="radio" aria-checked="true">
+              <span class="option-mark" aria-hidden="true">A</span>
+              <span>
+                <strong>Administrator</strong>
+                <small>For authorised NYNSA TECH personnel.</small>
+              </span>
+            </button>
+            <button class="portal-option" id="choose-business" type="button" role="radio" aria-checked="false">
+              <span class="option-mark" aria-hidden="true">B</span>
+              <span>
+                <strong>Business</strong>
+                <small>For registered businesses and their teams.</small>
+              </span>
+            </button>
+          </div>
+
+          <form id="administrator-form" class="login-form">
+            <label>Email address
+              <input name="email" type="email" autocomplete="email" required maxlength="254" placeholder="name@nynsa.tech">
+            </label>
+            <label>Assigned position
+              <select name="position" required>
+                <option value="">Select position</option>
+                <option>CEO</option>
+                <option>COO</option>
+                <option>CTO</option>
+                <option>CFO</option>
+                <option>Head of Marketing &amp; Communications</option>
+              </select>
+            </label>
+            <label>Password
+              <input name="password" type="password" autocomplete="current-password" required minlength="8" maxlength="128" placeholder="Enter password">
+            </label>
+            <div class="form-actions">
+              <button class="text-button" id="admin-recovery" type="button">Forgot password?</button>
+            </div>
+            <button class="submit-button" type="submit">Sign in to Administrator Portal</button>
+          </form>
+
+          <form id="business-form" class="login-form" hidden>
+            <label>Business ID
+              <input name="business_id" required maxlength="32" placeholder="NYN-BIZ-000124">
+            </label>
+            <label>Recognised business name
+              <input name="business_name" required maxlength="160" placeholder="Registered business name">
+            </label>
+            <label>Employee position
+              <select name="position" required>
+                <option value="">Select position</option>
+                <option>Business Owner</option>
+                <option>Business Manager</option>
+                <option>Receptionist</option>
+                <option>Accountant</option>
+              </select>
+            </label>
+            <label>Email address
+              <input name="email" type="email" autocomplete="email" required maxlength="254" placeholder="you@business.com">
+            </label>
+            <label>Username
+              <input name="username" required maxlength="100" placeholder="your.username">
+            </label>
+            <label>Password
+              <input name="password" type="password" autocomplete="current-password" required minlength="8" maxlength="128" placeholder="Enter password">
+            </label>
+            <div class="form-actions">
+              <button class="text-button" id="business-recovery" type="button">Forgot password?</button>
+            </div>
+            <button class="submit-button" type="submit">Sign in to Business Portal</button>
+          </form>
+
+          <div class="auth-links">
+            <button class="text-button" id="privacy-security" type="button">Privacy &amp; Security</button>
+            <button class="text-button" id="need-assistance" type="button">Need assistance?</button>
+          </div>
         </div>
+
+        <footer class="auth-footer">
+          <span>© 2026 NYNSA TECH</span>
+          <a href="/api/v1/health" target="_blank" rel="noopener">System status</a>
+        </footer>
       </div>
-      <div id="module-list" class="module-list" aria-live="polite"></div>
     </section>
   </main>
 
-  <dialog id="admin-login-dialog" aria-labelledby="admin-login-title">
-    <form id="admin-login-form">
-      <div class="dialog-heading">
+  <section class="workspace-layout" id="workspace-layout" hidden>
+    <aside class="workspace-sidebar">
+      <a class="brand sidebar-brand" href="/" aria-label="NYNSA TECH home">
+        <span class="brand-mark" aria-hidden="true">N</span>
+        <span class="brand-name">NYNSA TECH</span>
+      </a>
+      <nav class="workspace-nav" aria-label="Workspace">
+        <button class="nav-button active" data-view="overview" type="button">Overview</button>
+        <button class="nav-button" data-view="workspaces" type="button">Workspaces</button>
+        <button class="nav-button" data-view="products" type="button">Products</button>
+        <button class="nav-button" data-view="notifications" type="button">Notifications</button>
+        <button class="nav-button" data-view="account" type="button">Account</button>
+      </nav>
+      <button class="signout-button" id="workspace-signout" type="button">Sign out</button>
+    </aside>
+    <main class="workspace-main">
+      <header class="workspace-header">
         <div>
-          <p class="eyebrow">Admin Portal</p>
-          <h2 id="admin-login-title">Admin sign-in</h2>
+          <p class="eyebrow">NYNSA TECH workspace</p>
+          <h1 id="workspace-title">Overview</h1>
         </div>
-        <button class="icon-button" type="button" data-close-dialog aria-label="Close">×</button>
-      </div>
-      <label>Email<input name="email" type="email" required autocomplete="email"></label>
-      <label>Position
-        <select name="position" required>
-          <option value="">Select assigned position</option>
-          <option>CEO</option>
-          <option>COO</option>
-          <option>CTO</option>
-          <option>CFO</option>
-          <option>Head of Marketing &amp; Communications</option>
-        </select>
-      </label>
-      <label>Password<input name="password" type="password" required autocomplete="current-password"></label>
-      <button class="button primary full" type="submit">Verify and enter</button>
-    </form>
-  </dialog>
-
-  <dialog id="business-login-dialog" aria-labelledby="business-login-title">
-    <form id="business-login-form">
-      <div class="dialog-heading">
-        <div>
-          <p class="eyebrow">Business Portal</p>
-          <h2 id="business-login-title">Business sign-in</h2>
-        </div>
-        <button class="icon-button" type="button" data-close-dialog aria-label="Close">×</button>
-      </div>
-      <label>Business ID<input name="business_id" required maxlength="32" placeholder="NYN-BIZ-000124"></label>
-      <label>Recognised business name<input name="business_name" required maxlength="160"></label>
-      <label>Employee position
-        <select name="position" required>
-          <option value="">Select assigned position</option>
-          <option>Business Owner</option>
-          <option>Business Manager</option>
-          <option>Receptionist</option>
-          <option>Accountant</option>
-        </select>
-      </label>
-      <label>Email<input name="email" type="email" required autocomplete="email"></label>
-      <label>Username<input name="username" required maxlength="100"></label>
-      <label>Password<input name="password" type="password" required autocomplete="current-password"></label>
-      <button class="button primary full" type="submit">Verify and enter</button>
-    </form>
-  </dialog>
-
-  <dialog id="identity-dialog" aria-labelledby="identity-title">
-    <form id="identity-form">
-      <div class="dialog-heading">
-        <div>
-          <p class="eyebrow">Local development identity</p>
-          <h2 id="identity-title">Register</h2>
-        </div>
-        <button class="icon-button" type="button" data-close-dialog aria-label="Close">×</button>
-      </div>
-      <label>
-        Display name
-        <input name="display_name" required minlength="1" maxlength="100" autocomplete="name">
-      </label>
-      <label>
-        Email
-        <input name="email" type="email" required maxlength="254" autocomplete="email">
-      </label>
-      <p class="form-note">This creates an isolated in-memory identity for local testing. It does not create a Supabase account.</p>
-      <button class="button primary full" type="submit">Continue</button>
-    </form>
-  </dialog>
-
-  <dialog id="auth-dialog" aria-labelledby="auth-title">
-    <form id="auth-login-form">
-      <div class="dialog-heading">
-        <div>
-          <p class="eyebrow">Supabase Auth</p>
-          <h2 id="auth-title">Sign in</h2>
-        </div>
-        <button class="icon-button" type="button" data-close-dialog aria-label="Close">×</button>
-      </div>
-      <label>
-        Email
-        <input name="email" type="email" required maxlength="254" autocomplete="email">
-      </label>
-      <label>
-        Password
-        <input name="password" type="password" required minlength="8" maxlength="128" autocomplete="current-password">
-      </label>
-      <button class="button primary full" type="submit">Sign in</button>
-      <button class="button ghost full" id="open-recovery" type="button">Forgot password</button>
-    </form>
-  </dialog>
-
-  <dialog id="auth-signup-dialog" aria-labelledby="signup-title">
-    <form id="auth-signup-form">
-      <div class="dialog-heading">
-        <div>
-          <p class="eyebrow">Supabase Auth</p>
-          <h2 id="signup-title">Create account</h2>
-        </div>
-        <button class="icon-button" type="button" data-close-dialog aria-label="Close">×</button>
-      </div>
-      <label>
-        Email
-        <input name="email" type="email" required maxlength="254" autocomplete="email">
-      </label>
-      <label>
-        Password
-        <input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password">
-      </label>
-      <button class="button primary full" type="submit">Create account</button>
-    </form>
-  </dialog>
+        <span class="status ready" id="workspace-status">Connected</span>
+      </header>
+      <div id="workspace-content" class="workspace-content" aria-live="polite"></div>
+    </main>
+  </section>
 
   <dialog id="recovery-dialog" aria-labelledby="recovery-title">
     <form id="recovery-form">
@@ -189,63 +164,45 @@
         </div>
         <button class="icon-button" type="button" data-close-dialog aria-label="Close">×</button>
       </div>
-      <label>
-        Email
+      <label>Email address
         <input name="email" type="email" required maxlength="254" autocomplete="email">
       </label>
-      <button class="button primary full" type="submit">Send reset instructions</button>
+      <button class="submit-button" type="submit">Send reset instructions</button>
     </form>
   </dialog>
 
-  <dialog id="application-dialog" aria-labelledby="application-title">
-    <form id="application-form">
+  <dialog id="privacy-dialog" aria-labelledby="privacy-title">
+    <div class="dialog-content">
       <div class="dialog-heading">
         <div>
-          <p class="eyebrow">Business onboarding</p>
-          <h2 id="application-title">Submit application</h2>
+          <p class="eyebrow">Security information</p>
+          <h2 id="privacy-title">Privacy &amp; Security</h2>
         </div>
         <button class="icon-button" type="button" data-close-dialog aria-label="Close">×</button>
       </div>
-      <label>
-        Business name
-        <input name="business_name" required minlength="2" maxlength="160">
+      <p>Authentication is handled by Supabase Auth. Protected operations are authorised by FastAPI and PostgreSQL tenant policies.</p>
+      <p>Do not share passwords or portal selections. NYNSA TECH administrators and business users must use only their assigned account.</p>
+      <button class="submit-button" type="button" data-close-dialog>Close</button>
+    </div>
+  </dialog>
+
+  <dialog id="support-dialog" aria-labelledby="support-title">
+    <form id="support-form">
+      <div class="dialog-heading">
+        <div>
+          <p class="eyebrow">Support</p>
+          <h2 id="support-title">Need assistance?</h2>
+        </div>
+        <button class="icon-button" type="button" data-close-dialog aria-label="Close">×</button>
+      </div>
+      <label>Your email
+        <input name="email" type="email" required maxlength="254" autocomplete="email">
       </label>
-      <label>
-        Legal name (optional)
-        <input name="legal_name" maxlength="160">
+      <label>How can we help?
+        <textarea name="message" required minlength="10" maxlength="1000" rows="5"></textarea>
       </label>
-      <label>
-        Tax identifier (optional)
-        <input name="tax_identifier" maxlength="64">
-      </label>
-      <button class="button primary full" type="submit">Submit for review</button>
+      <button class="submit-button" type="submit">Prepare support request</button>
     </form>
-  </dialog>
-
-  <dialog id="account-dialog" aria-labelledby="account-title">
-    <div class="dialog-content">
-      <div class="dialog-heading">
-        <div>
-          <p class="eyebrow">Identity</p>
-          <h2 id="account-title">Account settings</h2>
-        </div>
-        <button class="icon-button" type="button" data-close-dialog aria-label="Close">×</button>
-      </div>
-      <div id="account-content" class="state-box" aria-live="polite"></div>
-    </div>
-  </dialog>
-
-  <dialog id="notifications-dialog" aria-labelledby="notifications-title">
-    <div class="dialog-content">
-      <div class="dialog-heading">
-        <div>
-          <p class="eyebrow">Inbox</p>
-          <h2 id="notifications-title">Notifications</h2>
-        </div>
-        <button class="icon-button" type="button" data-close-dialog aria-label="Close">×</button>
-      </div>
-      <div id="notifications-content" class="state-box" aria-live="polite"></div>
-    </div>
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>

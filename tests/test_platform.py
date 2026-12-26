@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+from pathlib import Path
 
 from backend.app import app, settings
 
@@ -506,3 +507,23 @@ def test_retailos_adapter_is_not_claimed_connected_in_development():
         headers={"X-User-ID": register["id"], "X-Business-ID": "unknown"},
     )
     assert response.status_code in (400, 403, 501)
+
+
+def test_login_page_contains_working_control_contract():
+    html = Path("frontend/index.html").read_text(encoding="utf-8")
+    javascript = Path("frontend/app.js").read_text(encoding="utf-8")
+    required_ids = [
+        "choose-administrator",
+        "choose-business",
+        "administrator-form",
+        "business-form",
+        "admin-recovery",
+        "business-recovery",
+        "privacy-security",
+        "need-assistance",
+        "support-form",
+        "workspace-signout",
+    ]
+    for element_id in required_ids:
+        assert f'id="{element_id}"' in html
+    assert "event.preventEvent" not in javascript
