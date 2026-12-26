@@ -51,18 +51,73 @@ async function api(path, options = {}) {
   return body;
 }
 
-function selectPortal(portal) {
-  const administrator = portal === "administrator";
-  $("#choose-administrator").classList.toggle("active", administrator);
-  $("#choose-business").classList.toggle("active", !administrator);
-  $("#choose-administrator").setAttribute("aria-checked", String(administrator));
-  $("#choose-business").setAttribute("aria-checked", String(!administrator));
-  $("#administrator-form").hidden = !administrator;
-  $("#business-form").hidden = administrator;
+const AUTH_STATES = {
+  PORTAL_SELECTION: "portal-selection",
+  ADMINISTRATOR_LOGIN: "administrator-login",
+  BUSINESS_LOGIN: "business-login",
+  FORGOT_PASSWORD: "forgot-password",
+  MFA_VERIFICATION: "mfa-verification",
+};
+
+let authState = AUTH_STATES.PORTAL_SELECTION;
+
+function setAuthState(nextState) {
+  authState = nextState;
+  const selector = $("#portal-selector");
+  const administratorForm = $("#administrator-form");
+  const businessForm = $("#business-form");
+  const forgotForm = $("#forgot-password-form");
+  const mfaForm = $("#mfa-verification-form");
+  const authLinks = $("#auth-links");
+
+  selector.hidden = nextState !== AUTH_STATES.PORTAL_SELECTION;
+  administratorForm.hidden = nextState !== AUTH_STATES.ADMINISTRATOR_LOGIN;
+  businessForm.hidden = nextState !== AUTH_STATES.BUSINESS_LOGIN;
+  forgotForm.hidden = nextState !== AUTH_STATES.FORGOT_PASSWORD;
+  mfaForm.hidden = nextState !== AUTH_STATES.MFA_VERIFICATION;
+  authLinks.hidden = nextState !== AUTH_STATES.PORTAL_SELECTION;
+
+  if (nextState === AUTH_STATES.PORTAL_SELECTION) {
+    administratorForm.reset();
+    businessForm.reset();
+    $("#choose-administrator").classList.remove("active");
+    $("#choose-business").classList.remove("active");
+    $("#choose-administrator").setAttribute("aria-checked", "false");
+    $("#choose-business").setAttribute("aria-checked", "false");
+    $("#auth-eyebrow").textContent = "Secure portal";
+    $("#auth-heading").textContent = "Welcome back.";
+    $("#auth-description").textContent = "Select your portal to continue to NYNSA TECH.";
+  }
+
+  if (nextState === AUTH_STATES.ADMINISTRATOR_LOGIN) {
+    businessForm.reset();
+    $("#auth-eyebrow").textContent = "Administrator";
+    $("#auth-heading").textContent = "Administrator sign in";
+    $("#auth-description").textContent = "Access your NYNSA TECH administration workspace.";
+  }
+
+  if (nextState === AUTH_STATES.BUSINESS_LOGIN) {
+    administratorForm.reset();
+    $("#auth-eyebrow").textContent = "Business";
+    $("#auth-heading").textContent = "Business sign in";
+    $("#auth-description").textContent = "Sign in to your registered business workspace.";
+  }
+
+  if (nextState === AUTH_STATES.FORGOT_PASSWORD) {
+    $("#auth-eyebrow").textContent = "Account recovery";
+    $("#auth-heading").textContent = "Reset password";
+    $("#auth-description").textContent = "Enter your email to receive secure reset instructions.";
+  }
+
+  if (nextState === AUTH_STATES.MFA_VERIFICATION) {
+    $("#auth-eyebrow").textContent = "MFA verification";
+    $("#auth-heading").textContent = "Verify your identity";
+    $("#auth-description").textContent = "Enter the verification code from your authenticator.";
+  }
 }
 
-$("#choose-administrator").addEventListener("click", () => selectPortal("administrator"));
-$("#choose-business").addEventListener("click", () => selectPortal("business"));
+$("#choose-administrator").addEventListener("click", () => setAuthState(AUTH_STATES.ADMINISTRATOR_LOGIN));
+$("#choose-business").addEventListener("click", () => setAuthState(AUTH_STATES.BUSINESS_LOGIN));
 
 function showWorkspace(destination = "/business/overview") {
   $("#auth-layout").hidden = true;
@@ -174,7 +229,7 @@ $("#workspace-signout").addEventListener("click", async () => {
   $("#workspace-layout").hidden = true;
   $("#auth-layout").hidden = false;
   showToast("Signed out");
-  selectPortal("administrator");
+  setAuthState(AUTH_STATES.PORTAL_SELECTION);
 });
 
 $("#administrator-form").addEventListener("submit", async (event) => {
@@ -233,15 +288,10 @@ $("#business-form").addEventListener("submit", async (event) => {
   }
 });
 
-function openRecovery() {
-  openDialog("recovery-dialog");
-  if (state.accessToken) $("#recovery-form").reset();
-}
+$("#admin-recovery").addEventListener("click", () => setAuthState(AUTH_STATES.FORGOT_PASSWORD));
+$("#business-recovery").addEventListener("click", () => setAuthState(AUTH_STATES.FORGOT_PASSWORD));
 
-$("#admin-recovery").addEventListener("click", openRecovery);
-$("#business-recovery").addEventListener("click", openRecovery);
-
-$("#recovery-form").addEventListener("submit", async (event) => {
+$("#forgot-password-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const submit = event.currentTarget.querySelector('[type="submit"]');
   submit.disabled = true;
@@ -254,7 +304,7 @@ $("#recovery-form").addEventListener("submit", async (event) => {
     });
     const body = await response.json();
     if (!response.ok) throw new Error(body.error?.message || "Recovery request failed");
-    event.currentTarget.closest("dialog").close();
+    event.currentTarget.reset();
     showToast(body.message);
   } catch (error) {
     showToast(error.message, true);
@@ -280,7 +330,30 @@ document.querySelectorAll("[data-close-dialog]").forEach((button) => {
   button.addEventListener("click", () => button.closest("dialog")?.close());
 });
 
-selectPortal("administrator");
+document.querySelectorAll("[data-back-selection]").forEach((button) => {
+  button.addEventListener("click", () => setAuthState(AUTH_STATES.PORTAL_SELECTION));
+});
+
+$("#forgot-back").addEventListener("click", () => setAuthState(AUTH_STATES.PORTAL_SELECTION));
+
+document.querySelectorAll(".password-toggle").forEach((button) => {
+  button.addEventListener("click", () => {
+    const form = document.getElementById(button.dataset.passwordTarget);
+    const input = form?.querySelector('input[type="password"], input[type="text"][name="password"]');
+    if (!input) return;
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    button.textContent = show ? "Hide" : "Show";
+    button.setAttribute("aria-label", show ? "Hide password" : "Show password");
+  });
+});
+
+$("#mfa-verification-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  showToast("MFA verification requires a configured Supabase challenge", true);
+});
+
+setAuthState(AUTH_STATES.PORTAL_SELECTION);
 
 if (state.accessToken || state.developmentToken) {
   api("/api/v1/me")

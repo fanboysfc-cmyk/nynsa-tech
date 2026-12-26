@@ -527,3 +527,9 @@ def test_login_page_contains_working_control_contract():
     for element_id in required_ids:
         assert f'id="{element_id}"' in html
     assert "event.preventEvent" not in javascript
+    assert 'grid-template-columns: 48% 52%' in Path("frontend/styles.css").read_text(encoding="utf-8")
+    assert 'id="portal-selector"' in html
+    assert 'id="administrator-form" class="login-form" hidden' in html
+    assert 'id="business-form" class="login-form" hidden' in html
+    assert 'id="forgot-password-form" class="login-form" hidden' in html
+    assert 'id="mfa-verification-form" class="login-form" hidden' in html

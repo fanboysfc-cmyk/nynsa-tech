@@ -19,7 +19,7 @@
       <div class="brand-content">
         <p class="eyebrow">Unified Technology Platform</p>
         <h1>Engineering precision for ambitious businesses.</h1>
-        <p class="brand-lede">One secure workspace for RetailOS, AI, web, systems and robotics.</p>
+        <p class="brand-lede">One connected platform for business operations, intelligent automation, software and engineering solutions.</p>
         <div class="brand-system" aria-label="Authentication architecture">
           <div><span>01</span><strong>Central identity</strong></div>
           <div><span>02</span><strong>Verified access</strong></div>
@@ -44,28 +44,28 @@
         </header>
 
         <div class="auth-content">
-          <p class="eyebrow">Secure portal</p>
+          <p class="eyebrow" id="auth-eyebrow">Secure portal</p>
           <h2 id="auth-heading">Welcome back.</h2>
-          <p class="auth-lede">Select your portal to continue to NYNSA TECH.</p>
+          <p class="auth-lede" id="auth-description">Select your portal to continue to NYNSA TECH.</p>
 
-          <div class="portal-selector" role="radiogroup" aria-label="Portal">
-            <button class="portal-option active" id="choose-administrator" type="button" role="radio" aria-checked="true">
+          <div class="portal-selector" id="portal-selector" role="radiogroup" aria-label="Portal">
+            <button class="portal-option" id="choose-administrator" type="button" role="radio" aria-checked="false">
               <span class="option-mark" aria-hidden="true">A</span>
               <span>
-                <strong>Administrator</strong>
+                <strong>ADMINISTRATOR</strong>
                 <small>For authorised NYNSA TECH personnel.</small>
               </span>
             </button>
             <button class="portal-option" id="choose-business" type="button" role="radio" aria-checked="false">
               <span class="option-mark" aria-hidden="true">B</span>
               <span>
-                <strong>Business</strong>
+                <strong>BUSINESS</strong>
                 <small>For registered businesses and their teams.</small>
               </span>
             </button>
           </div>
 
-          <form id="administrator-form" class="login-form">
+          <form id="administrator-form" class="login-form" hidden>
             <label>Email address
               <input name="email" type="email" autocomplete="email" required maxlength="254" placeholder="name@nynsa.tech">
             </label>
@@ -80,12 +80,16 @@
               </select>
             </label>
             <label>Password
-              <input name="password" type="password" autocomplete="current-password" required minlength="8" maxlength="128" placeholder="Enter password">
+              <span class="password-field">
+                <input name="password" type="password" autocomplete="current-password" required minlength="8" maxlength="128" placeholder="Enter password">
+                <button class="password-toggle" type="button" data-password-target="administrator-form" aria-label="Show password">Show</button>
+              </span>
             </label>
             <div class="form-actions">
               <button class="text-button" id="admin-recovery" type="button">Forgot password?</button>
             </div>
             <button class="submit-button" type="submit">Sign in to Administrator Portal</button>
+            <button class="back-button" type="button" data-back-selection>Back to portal selection</button>
           </form>
 
           <form id="business-form" class="login-form" hidden>
@@ -111,15 +115,35 @@
               <input name="username" required maxlength="100" placeholder="your.username">
             </label>
             <label>Password
-              <input name="password" type="password" autocomplete="current-password" required minlength="8" maxlength="128" placeholder="Enter password">
+              <span class="password-field">
+                <input name="password" type="password" autocomplete="current-password" required minlength="8" maxlength="128" placeholder="Enter password">
+                <button class="password-toggle" type="button" data-password-target="business-form" aria-label="Show password">Show</button>
+              </span>
             </label>
             <div class="form-actions">
               <button class="text-button" id="business-recovery" type="button">Forgot password?</button>
             </div>
             <button class="submit-button" type="submit">Sign in to Business Portal</button>
+            <button class="back-button" type="button" data-back-selection>Back to portal selection</button>
           </form>
 
-          <div class="auth-links">
+          <form id="forgot-password-form" class="login-form" hidden>
+            <label>Email address
+              <input name="email" type="email" autocomplete="email" required maxlength="254" placeholder="you@nynsatech.com">
+            </label>
+            <button class="submit-button" type="submit">Send reset instructions</button>
+            <button class="back-button" type="button" id="forgot-back">Back</button>
+          </form>
+
+          <form id="mfa-verification-form" class="login-form" hidden>
+            <label>Verification code
+              <input name="code" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" placeholder="000000" required>
+            </label>
+            <button class="submit-button" type="submit">Verify and continue</button>
+            <button class="back-button" type="button" data-back-selection>Back to portal selection</button>
+          </form>
+
+          <div class="auth-links" id="auth-links">
             <button class="text-button" id="privacy-security" type="button">Privacy &amp; Security</button>
             <button class="text-button" id="need-assistance" type="button">Need assistance?</button>
           </div>
