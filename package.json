@@ -1,0 +1,8 @@
+{
+  "name": "nynsa-tech-platform",
+  "private": true,
+  "scripts": {
+    "vercel-build": "node scripts/build-vercel.js",
+    "build": "node scripts/build-vercel.js"
+  }
+}
