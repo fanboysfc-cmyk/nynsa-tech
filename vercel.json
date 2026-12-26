@@ -1,26 +1,5 @@
 {
   "version": 2,
-  "cleanUrls": true,
-  "trailingSlash": false,
-  "headers": [
-    {
-      "source": "/(.*)",
-      "headers": [
-        {"key": "X-Content-Type-Options", "value": "nosniff"},
-        {"key": "X-Frame-Options", "value": "DENY"},
-        {"key": "Referrer-Policy", "value": "strict-origin-when-cross-origin"},
-        {"key": "Permissions-Policy", "value": "camera=(), microphone=(), geolocation=()"}
-      ]
-    }
-  ],
-  "rewrites": [
-    {"source": "/api/(.*)", "destination": "https://nynsa-tech-api.onrender.com/api/$1"},
-    {"source": "/assets/(.*)", "destination": "/frontend/$1"},
-    {"source": "/(.*)", "destination": "/frontend/$1"}
-  ]
-}
-{
-  "version": 2,
   "buildCommand": "npm run vercel-build",
   "outputDirectory": "public",
   "cleanUrls": true,
