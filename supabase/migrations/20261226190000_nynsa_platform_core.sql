@@ -1,6 +1,6 @@
 create extension if not exists pgcrypto;
 
-create schema if not authorization postgres;
+create schema if not exists nynsa;
 create sequence if not exists nynsa.business_public_id_seq start 124;
 
 do $$ begin
