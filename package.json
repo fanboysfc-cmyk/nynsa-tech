@@ -1,6 +1,9 @@
 {
   "name": "nynsa-tech-platform",
   "private": true,
+  "engines": {
+    "node": "24.x"
+  },
   "scripts": {
     "vercel-build": "node scripts/build-vercel.js",
     "build": "node scripts/build-vercel.js"
