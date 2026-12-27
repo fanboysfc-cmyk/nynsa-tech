@@ -19,9 +19,9 @@ The migration set includes:
   sign-in throttling, and the server-only readiness-catalog grant.
 
 The 27-assertion pgTAP suite completed against the linked database through
-`supabase db query --linked --file`, which avoids Docker. The standard
-`supabase test db --linked` runner remains unavailable on this workstation
-because it requires Docker's `pg_prove` image. Future migrations must still:
+`supabase db query --linked --file`. The GitHub Actions workflow also passed
+the Docker-backed local migration and RLS suite on commit `3778f65`. Future
+migrations must still:
 
 1. Be reviewed against a verified live catalog.
 2. Add no destructive operations.
@@ -30,5 +30,5 @@ because it requires Docker's `pg_prove` image. Future migrations must still:
 
 The linked project currently uses the free nano tier. It can pause after
 inactivity and does not include automatic backups, so it is not production-ready
-for major businesses. The Render blueprint points to this new project, but
-Render's runtime secrets and production deployment still need configuration.
+for major businesses. The Render API is deployed and its readiness endpoint
+confirms database connectivity; the hosted service remains on a free plan.

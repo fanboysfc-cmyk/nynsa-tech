@@ -21,17 +21,17 @@ routes.
 
 ## Supabase configuration
 
-Set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and the server-only
+Set `SUPABASE_URL`, `SUPABASE_ANON_KEY` (the publishable key), and the server-only
 `SUPABASE_SECRET_KEY` in the API environment. Never expose the secret key to
 the frontend. `SUPABASE_JWT_SECRET` is only needed for projects that still
 sign access tokens with HS256. Configure trusted proxy CIDRs in
-`TRUSTED_PROXY_IPS` before relying on forwarded client IPs for per-IP throttles.
-Supabase IP forwarding must also be enabled in the project settings for the
-`Sb-Forwarded-For` header to affect Auth rate limiting. Expose the `nynsa`
-schema through the Supabase Data API and include it in the API search path;
-the repositories select it with PostgREST profile headers. Render starts
-Uvicorn with proxy-header rewriting disabled; only the API's explicitly
-configured trusted proxy CIDRs may supply a forwarded client address.
+`TRUSTED_PROXY_IPS` when the hosting platform does not provide trusted proxy
+header handling. Render's Python runtime sets `FORWARDED_ALLOW_IPS=*`, and the
+API uses Uvicorn's forwarded client address for per-IP throttles.
+The API sends that validated address to Supabase Auth in `Sb-Forwarded-For`.
+Expose the `nynsa` schema through the Supabase Data API and include it in the
+API search path;
+the repositories select it with PostgREST profile headers.
 
 The NYNSA migration set has been applied to the new `nynsa-tech-platform`
 Supabase project (`nxzubwvjwetlbhzrdkbo`, Frankfurt). The historical Clothing
@@ -55,17 +55,25 @@ supabase db reset --local
 supabase test db --local
 ```
 
-GitHub Actions is configured to run these database tests alongside the backend
-and frontend checks on pushes and pull requests, and the `CI` workflow can also
-be started manually from GitHub Actions. The workflow is local and has not yet
-been published to GitHub. The new Supabase project uses the free nano tier,
-which may pause after inactivity and has no automatic backups; it is a
-development/staging target, not suitable for major-business production.
+GitHub Actions runs these database tests alongside the backend and frontend
+checks on pushes and pull requests. The workflow passed on commit `3778f65`,
+including the Docker-backed local migration and RLS tests. The new Supabase
+project uses the free nano tier, which may pause after inactivity and has no
+automatic backups; it is a development/staging target, not suitable for
+major-business production.
 
-## Deployment readiness
+## Live deployment
 
-The Render blueprint keeps its existing free plan to avoid unapproved charges.
-Large-company production use still requires an approved paid Render instance,
-Vercel Pro, verified Supabase project settings, configured secrets, deployed
-and tested migrations, and automated tenant-isolation tests.
+The frontend is live at https://nynsa-tech-platform.vercel.app. The FastAPI
+service is live at https://nynsa-tech-api.onrender.com; its health and
+database-readiness probes return HTTP 200, and Vercel's `/api/*` rewrite reaches
+the API. Render uses the new Supabase publishable and server-only keys.
+
+This is a deployed foundation, not a production-ready business platform.
+Company/staff onboarding, administrator workflows, MFA enrollment and recovery,
+orders, billing, permission overrides, and custom SMTP still need completion.
+Legacy Supabase API keys remain enabled and must be retired after confirming all
+clients use the new keys. Supabase and Render are on free tiers; Vercel is not
+approved for commercial production use on the Hobby plan. No paid plans were
+enabled.
 
