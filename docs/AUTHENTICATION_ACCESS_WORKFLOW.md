@@ -1,360 +1,88 @@
-# **NYNSA TECH — Authentication & Access Workflow**
+# NYNSA TECH Authentication and Access Workflow
 
-## **1. Overall system architecture**
-**NYNSA TECH**
+## Architecture and trust boundaries
 
-## **Choose your portal**
-Admin Portal · Business Portal
+- **Vercel frontend:** presents business-first sign-in, administrator sign-in, workspace navigation, and interaction state. It does not grant access.
+- **FastAPI on Render:** authenticates through Supabase Auth, validates identity and current business context, applies business rules, and returns only authorized results.
+- **Supabase Auth and PostgreSQL:** manage credentials and sessions; PostgreSQL RLS is the final data boundary, including requests made directly to the Supabase Data API.
+- **GitHub:** stores code and runs backend, frontend, migration, and RLS checks on changes.
 
-**Admin**
+The browser must never receive the Supabase secret/service key. Read company data with the user's access token so RLS is applied. Use the server-only key only for narrowly scoped operations such as resolving a Staff ID, recording immutable audit events, or changing server-controlled account state after authorization.
 
-Admin sign-in
+## Organisation model
 
-**Admin verification**
+`NYNSA -> business -> branches -> memberships -> branch assignments`
 
-**Admin dashboard**
+- A business UID is ten numeric characters stored as text. Its first four digits are unique across businesses.
+- Every business has one Head Office branch. A branch is closed by deactivation, preserving history.
+- A membership belongs to one person and one business. Staff ID is text, business-scoped, and independent of branch.
+- Owners cover all active branches. Managers and staff receive branch assignments; a person may have different roles in different branches and may belong to multiple businesses.
+- Switching business or branch reloads authorization context and clears the visible business data.
+- Roles and permissions live in database tables, not user-editable Auth metadata. Server checks and RLS must enforce business, branch, status, subscription, permission, and required MFA level.
 
-**Business**
+## Sign-in
 
-Business sign-in
+The business form is the primary path. NYNSA Administrator sign-in is a secondary link; only the chosen form is displayed.
 
-**Business verification**
+**Business sign-in** asks for the registered business name, role, email or Staff ID, and password. Owners and managers must also enter the Business UID; staff do not see or enter it. Staff ID lookup resolves the existing Auth account by Staff ID and then checks that exact membership, the entered business name, and active branch assignment. It must not derive an email address from the Staff ID. If a Staff ID is ambiguous, or an email sign-in matches multiple same-name businesses, sign-in is refused rather than choosing a business. The role, name, business, and branch supplied by the form are comparison values only and never grant access. Business-name comparison ignores case and repeated whitespace.
 
-**Business dashboard**
+**Administrator sign-in** asks for email, assigned NYNSA position, password, and authenticator code. Both portals use Supabase Auth, and platform-admin authority is checked against server-controlled records.
 
-**Supabase Auth**
+Every attempt goes through the API. Public sign-up is disabled; accounts are provisioned through approved invitations or owner/admin workflows. Incorrect identifiers, position, password, or business details return the same generic sign-in message. Failed attempts are rate-limited per account and IP and audited. Forwarded IP values are trusted only from configured proxies; Auth IP forwarding must also be configured in Supabase.
 
-Identity · Passwords · Sessions · Email verification · MFA
+Owners, managers, and administrators require verified MFA for protected access. A user without an enrolled factor must complete an enrollment/recovery workflow before that role is considered production-ready.
 
-**FastAPI + Supabase PostgreSQL**
+## Every protected request
 
-Authorisation · Memberships · Roles · Permissions · RLS · Entitlements
+1. The browser sends its access token, selected business, and selected branch.
+2. The API validates token signature, expiry, issuer, audience, subject, and session identifier.
+3. The API checks that the account and session remain active, the membership and branch assignment are current, the business and subscription permit access, and the role/MFA level authorizes the action.
+4. Data reads use the user's access token. PostgreSQL RLS independently enforces tenant and branch access.
+5. The API returns only permitted rows and records required audit events.
 
-There is one central identity infrastructure, not two independent authentication systems.
+An expired or revoked session requires sign-in again. A suspended account is refused. An inactive subscription directs the owner to billing and tells other users to contact the owner. A wrong branch or insufficient permission is denied; a record belonging to another business is reported as not found.
 
-# **2. First screen — portal selection**
-[How to amend certification data access rights for the Supply Chain Portal - GLOBALG.A.P. Wiki Site](https://images.openai.com/static-rsc-4/J_A0qbREUoS3Lz2BpDUEVZmOITCp5xUoy39eA5Ht3jBgY1ZNWKkCVOwmv3pGBbX9tvfvwpXLoQp7KzRyzPz6UhcmoATlxkZKXQUUQye8q-t_mCcE1zUtFYL9oql0xsqIlDA3Mbq0P0eGuTMQwhLn1owIheq4FNhteEHxs7CrvcI?purpose=inline)[ggwiki-globalgap.org](https://ggwiki-globalgap.org/how-to-amend-certification-data-access-rights-for-the-supply-chain-portal/?utm_source=chatgpt.com)
+## Role boundaries
 
-The first page should contain:
+| Action | Owner | Manager | Staff |
+| --- | --- | --- | --- |
+| See company data | All branches | Assigned branches | Assigned branch and duties |
+| Add or close branches | Yes | No | No |
+| Appoint managers | Yes | No | No |
+| Add staff | Yes; manager only if owner allows | If explicitly allowed | No |
+| Move staff | Yes | No | No |
+| Suspend staff | Yes | Assigned branches only | No |
+| Billing | Yes | No | No |
+| Audit log | Whole business | Assigned branches | Own activity |
 
-- NYNSA TECH identity and logo.
-- A clear welcome heading.
-- Two prominent choices: Admin Portal and Business Portal.
-- A short explanation under each.
-- A help/support link.
-**Design law: Hick's Law.** Two clear choices reduce decision complexity. Users should not be confronted with six different login options.
+Managers cannot act on owners or other managers. Each operation must check the target's role and branch assignment, not merely the actor's role.
 
-Selecting either choice takes the user to its respective sign-in page.
+NYNSA administrator capabilities are position-specific. Platform admins must not access company records unless an owner grants time-limited, audited support access. CEO, COO, CTO, CFO, and Head of Marketing permissions must be implemented explicitly; a submitted title is never authority.
 
-# **3. Admin authentication workflow**
-[capterra.in](https://www.capterra.in/software/1095014/Tack-Tools-Pro?utm_source=chatgpt.com)
+## Provisioning, recovery, and membership changes
 
-### **Step A — Admin enters credentials**
-The form requests:
+1. An authorized NYNSA admin registers the business, owner email, and subscription.
+2. The system creates the business UID and Head Office branch.
+3. The owner accepts an invitation, sets a password, and enrolls MFA.
+4. The owner creates branches, appoints managers, and adds staff. Staff ID is unique within the business, email may be absent, and large-company onboarding may use CSV.
+5. First sign-in with a temporary password requires a password change; staff without email are prompted to add one.
+6. Email-based password recovery uses a secure reset link. For accounts without email, an authorized owner or branch manager issues a temporary password; the account remains restricted until it changes that password.
+7. Adding an email to a placeholder account requires verification and the server-side Auth admin flow. Joining another business requires consent through the user's own verified email.
+8. Suspension or departure deactivates only that business membership. Branch closure deactivates the branch; assigned members need reassignment before regaining branch access.
+9. Staff-ID changes are requested and approved by an authorized owner/manager; users cannot edit their own Staff ID.
+10. Lost MFA factors require an identity check and the appropriate owner/NYNSA recovery authority.
 
-Field | Purpose
+These are required workflows. See [implementation status](./IMPLEMENTATION_STATUS.md) for what is currently implemented versus outstanding.
 
-Email | Identifies the Supabase Auth account
+## Sessions and audit
 
-Position | Identifies the expected NYNSA TECH position
+- Maximum session lifetime: four days. Inactivity target: one day; shared branch computers sign out after 15 minutes of browser inactivity.
+- Access tokens last one hour. The API checks that the session still exists and tracks last activity; the browser keeps session state in `sessionStorage`.
+- Logout uses Supabase local scope, clears this application's session and business data, and returns to business sign-in.
+- Audit records cover sign-ins/failures, MFA, account changes, business/branch/staff changes, role changes, refused requests, support access, and logout. Application users may add records only through authorized server flows; they cannot edit or delete audit history.
 
-Password | Authenticates the user
+## Data model and testing
 
-### **Step B — Supabase Auth verifies identity**
-The frontend sends the email and password to Supabase Auth.
+Core records include `admins`, `businesses`, `branches`, `profiles`, `memberships`, `branch_assignments`, `permissions`, `audit_events`, subscriptions, and company data. Business UIDs and Staff IDs remain text to preserve leading zeroes. Company records carry business and branch identifiers with indexes and RLS.
 
-Supabase checks the credentials and returns a session if valid.
-
-### **Step C — FastAPI verifies admin authority**
-FastAPI:
-
-1. Verifies the access token.
-2. Retrieves the user's identity.
-3. Checks the NYNSA TECH admin assignment.
-4. Checks that the submitted position matches the assigned position.
-5. Checks the account is active.
-6. Retrieves the authorised dashboard destination and permissions.
-The position field never grants administrative privileges by itself.
-
-### **Step D — Route to the correct dashboard**
-
-Assigned position | Dashboard
-
-CEO | Executive dashboard
-
-COO | Operations dashboard
-
-CTO | Technology dashboard
-
-CFO | Finance dashboard
-
-Head of Marketing & Communications | Marketing dashboard
-
-Each founder gets an individual account. No shared administrator credentials.
-
-Admin MFA should be required, ideally using an authenticator-based factor.
-
-# **4. Business authentication workflow**
-[capterra.com](https://www.capterra.com/p/10032525/Tiemdo/?utm_source=chatgpt.com)
-
-The business login form requests:
-
-1. Unique Business ID.
-2. Recognised Business Name.
-3. Employee position.
-4. Email address.
-5. Username.
-6. Password.
-
-### **Step A — Identify the business**
-The backend checks the supplied Business ID and business name against the registered business record.
-
-For example:
-
-Illustrative registered business
-**Akosua Fashion House**
-
-Business ID
-
-**NYN-BIZ-000124**
-
-Business status
-
-**ACTIVE**
-
-Product access
-
-**RetailOS**
-
-The ID and name must match the same approved tenant. An unknown or suspended business cannot proceed to its workspace.
-
-### **Step B — Authenticate the employee**
-Supabase Auth verifies the email and password.
-
-The backend then checks:
-
-- Is this user a member of this business?
-- Is the membership active?
-- Does the username belong to this membership?
-- Does the submitted position match the assigned role?
-- Is the business subscription and product entitlement valid?
-
-### **Step C — Authorise and route**
-Only after all checks succeed does FastAPI return the appropriate destination.
-
-A user cannot change their submitted position from Accountant to Owner to gain more permissions.
-
-# **5. Business owner-controlled employee invitations**
-This is the most important part of the business onboarding system.
-
-[Introducing the new Mono Dashboard](https://images.openai.com/static-rsc-4/KmQerkoqknYnH0ut_A3FtEoQLW6aPVdrP4-WvVsH3GW6OVepP2deRNpA3T4SKJLa2_1ceaIRjk6eP7Cl-MOYcXWsC9KF5OVk85pzuLjaXRRWyd7gRgXMVQll2STt5MkjVUv-J71saf2S8qjfsuN0qIRQ-sTFyjN5ArQ8H_vkGks?purpose=inline)[mono.co](https://mono.co/blog/introducing-new-mono-dashboard?utm_source=chatgpt.com)
-
-### **The owner's journey**
-
-1. **Owner signs in**
-
-Supabase authenticates the owner. FastAPI verifies their owner membership and permissions.
-2. **Owner opens Team Management**
-
-The owner selects the business workspace and opens employee management.
-3. **Owner invites an employee**
-
-They enter the employee's name, email, username and assigned position.
-4. **System creates an invitation**
-
-The backend records the invitation against that business, with an expiration time and secure, single-use invitation token.
-5. **Employee receives invitation**
-
-They receive a link to the NYNSA TECH registration page.
-6. **Employee creates an account**
-
-They accept the invitation, verify their email and establish their password through Supabase Auth.
-7. **Membership is activated**
-
-The backend validates the invitation and creates the employee's business membership and assigned permissions.
-8. **Employee can sign in**
-
-Their account now has access only to the relevant business and authorised modules.
-
-### **Invitation example**
-**Invite team member**
-
-Business
-
-**Akosua Fashion House**
-
-EMPLOYEE DETAILS
-
-**Employee name:** Ama Mensah
-
-**Email:** ama@example.com
-
-**Username:** ama.accounts
-
-**Assigned position:** Accountant
-
-Invitation pending
-Example only — no invitation has been sent.
-The owner can revoke a pending invitation, deactivate a membership or change permissions within allowed boundaries.
-
-An employee cannot invite themselves into another organisation.
-
-**Important:** The invitation token should be hashed in the database, expire, be single-use and be bound to the intended email and business. The owner must not create or know an employee's password.
-
-# **6. Supabase database structure**
-These are the principal records that connect authentication to the business system.
-
-Table | What it stores
-
-`auth.users` | Supabase identities
-
-`profiles` | Personal profile information
-
-`platform_admins` | Authorised NYNSA TECH administrators and positions
-
-`businesses` | Registered business records
-
-`business_memberships` | Users belonging to businesses
-
-`roles` | Owner, Manager, Receptionist, Accountant
-
-`permissions` | Individual capabilities
-
-`role_permissions` | Role-to-permission relationships
-
-`business_invitations` | Invitations, expiry and acceptance status
-
-`business_applications` | Business registration and approval
-
-`product_entitlements` | Which products each business can use
-
-`audit_logs` | Important security and administrative events
-
-The relationship should look like this:
-
-#chatgpt-mermaid-_r_21q_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-_r_21q_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_21q_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-_r_21q_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-_r_21q_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-_r_21q_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-_r_21q_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-_r_21q_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-_r_21q_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-_r_21q_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-_r_21q_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-_r_21q_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_21q_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-_r_21q_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-_r_21q_ p{margin:0;}#chatgpt-mermaid-_r_21q_ .entityBox{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);}#chatgpt-mermaid-_r_21q_ .relationshipLabelBox{fill:rgb(48, 48, 48);opacity:0.7;background-color:rgb(48, 48, 48);}#chatgpt-mermaid-_r_21q_ .relationshipLabelBox rect{opacity:0.5;}#chatgpt-mermaid-_r_21q_ .labelBkg{background-color:rgba(48, 48, 48, 0.5);}#chatgpt-mermaid-_r_21q_ .edgeLabel{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-_r_21q_ .edgeLabel .label rect{fill:rgb(0, 0, 0);}#chatgpt-mermaid-_r_21q_ .edgeLabel .label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-_r_21q_ .edgeLabel .label{fill:rgb(31, 78, 148);font-size:14px;}#chatgpt-mermaid-_r_21q_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-_r_21q_ .edge-pattern-dashed{stroke-dasharray:8,8;}#chatgpt-mermaid-_r_21q_ .node rect,#chatgpt-mermaid-_r_21q_ .node circle,#chatgpt-mermaid-_r_21q_ .node ellipse,#chatgpt-mermaid-_r_21q_ .node polygon{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-_r_21q_ .relationshipLine{stroke:rgb(175, 175, 175);stroke-width:1px;fill:none;}#chatgpt-mermaid-_r_21q_ .marker{fill:none!important;stroke:rgb(175, 175, 175)!important;stroke-width:1;}#chatgpt-mermaid-_r_21q_ [data-look=neo].labelBkg{background-color:rgba(48, 48, 48, 0.5);}#chatgpt-mermaid-_r_21q_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-_r_21q_ [data-look="neo"].node rect,#chatgpt-mermaid-_r_21q_ [data-look="neo"].cluster rect,#chatgpt-mermaid-_r_21q_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-_r_21q_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_21q_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-_r_21q_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-_r_21q_-gradient);stroke-width:1px;}#chatgpt-mermaid-_r_21q_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_21q_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-_r_21q_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-_r_21q_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_21q_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-_r_21q_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-_r_21q_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_21q_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-_r_21q_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-_r_21q_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}AUTH_USERSPROFILESBUSINESS_MEMBERSHIPSBUSINESSESBUSINESS_INVITATIONSPLATFORM_ADMINSROLESROLE_PERMISSIONSPERMISSIONSPRODUCT_ENTITLEMENTShasjoinscontainsissuesmay_beassignsgrantsdefinesowns
-
-A user can have multiple memberships, each with its own role. This is essential for future growth.
-
-# **7. Routing to the correct dashboards**
-The backend should return a validated destination, not allow the browser to invent one.
-
-Account | Example destination
-
-NYNSA CEO | `/admin/executive`
-
-NYNSA CTO | `/admin/technology`
-
-Business Owner | `/business/overview`
-
-Business Manager | `/business/operations`
-
-Receptionist | `/business/pos`
-
-Accountant | `/business/finance`
-
-These routes are navigation destinations, not security controls. Every API operation still checks permissions independently.
-
-If a user belongs to multiple businesses, the system should show a workspace selector before opening the relevant dashboard.
-
-# **8. Design laws applied across the experience**
-
-Principle | Implementation
-
-Hick's Law | Two portal choices on the first screen
-
-Fitts's Law | Clear, sufficiently large buttons and controls
-
-Jakob's Law | Familiar authentication conventions
-
-Miller's Law | Group business and employee details logically
-
-Von Restorff | Distinct portal identity without excessive colour
-
-Doherty Threshold | Fast validation feedback and visible progress
-
-Consistency | Shared typography, spacing and interaction rules
-
-Accessibility | Keyboard support, contrast, labels and error announcements
-
-Peak-End Rule | Clear success state and useful dashboard arrival
-
-The visual system should follow your December design standard: intentional hierarchy, purposeful green, charcoal and warm-white foundations, real content, meaningful empty states, and restrained motion. No generic AI-generated dashboard styling.
-
-# **9. Authentication failure and recovery states**
-These must be designed before release, not added as an afterthought.
-
-Situation | Expected response
-
-Incorrect password | Generic sign-in error
-
-Unverified email | Verification prompt
-
-Unknown Business ID | Business could not be verified
-
-Wrong business name | Business identification mismatch
-
-Employee not invited | Contact your business owner
-
-Expired invitation | Invitation expired; request a new one
-
-Revoked membership | Access no longer authorised
-
-Suspended business | Business access currently suspended
-
-Expired session | Securely sign in again
-
-Insufficient permissions | Access denied with an appropriate explanation
-
-Avoid revealing whether an email address exists during unauthenticated recovery or sign-in attempts.
-
-# **10. The full implementation and testing sequence**
-These are implementation workstreams, not permission to stop after each one. The goal is a complete, locally implemented and tested system.
-
-Workstream | Completion criteria
-
-Portal UI | Admin/Business selection and responsive forms
-
-Supabase Auth | Real registration, login, logout, refresh and recovery
-
-Admin verification | Position-bound admin accounts and MFA
-
-Business identification | Business ID and recognised-name validation
-
-Invitations | Owner-controlled, expiring, single-use invitations
-
-Memberships | Correct employee-to-business relationships
-
-Authorisation | Backend and database permission enforcement
-
-RLS | Cross-tenant isolation tests
-
-Routing | Correct dashboard for every assigned role
-
-Session UX | Loading, errors, expired sessions and logout
-
-Integration | RetailOS and other modules respect product entitlements
-
-## **11. Critical end-to-end security tests**
-Before calling this complete, we must prove:
-
-1. An unauthorised user cannot enter the Admin Portal.
-2. A business employee cannot register themselves without an invitation.
-3. An employee from Business A cannot access Business B's data.
-4. An Accountant cannot gain Owner permissions by changing the form.
-5. A revoked invitation cannot be reused.
-6. A suspended membership loses protected access.
-7. A user with multiple businesses receives the correct permissions after switching.
-8. A logged-out user cannot continue accessing protected endpoints with an expired or revoked session.
-
-## **Final architectural decision**
-Proposed system specification
-**One central identity system. Two portal experiences. Multiple authorised workspaces.**
-
-- Supabase Auth: identities and sessions.
-- PostgreSQL: businesses, memberships, roles and permissions.
-- FastAPI: authentication verification, authorisation and routing decisions.
-- RLS: database-level tenant isolation.
-- Frontend: portal selection, login, invitation acceptance and dashboard experiences.
-- Business Owners: control employee invitations.
-- NYNSA TECH Admins: control platform administrators, business approval and product access.
+Run Python and frontend checks plus local Supabase migration/RLS tests before proposing a production migration. RLS tests must prove that different businesses cannot read one another's rows and that users cannot read branches outside their assignments. The current platform migration tests branch and business metadata; they do not prove access control for a not-yet-implemented orders data model.

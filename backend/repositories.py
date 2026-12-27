@@ -37,10 +37,38 @@ class SupabaseRepository(ABC):
 
 
 class SupabasePlatformRepository(SupabaseRepository):
+    def __init__(
+        self,
+        supabase_url: str,
+        publishable_key: str,
+        access_token: str,
+        secret_key: str = "",
+    ) -> None:
+        super().__init__(supabase_url, publishable_key, access_token)
+        self.secret_key = secret_key
+
+    def headers(self) -> dict[str, str]:
+        return {
+            **super().headers(),
+            "Accept-Profile": "nynsa",
+            "Content-Profile": "nynsa",
+        }
+
+    def privileged_headers(self) -> dict[str, str]:
+        if not self.secret_key:
+            raise RepositoryError("Server-side Supabase access is not configured")
+        return {
+            "apikey": self.secret_key,
+            "Authorization": f"Bearer {self.secret_key}",
+            "Content-Type": "application/json",
+            "Accept-Profile": "nynsa",
+            "Content-Profile": "nynsa",
+        }
+
     async def get_profile(self) -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=10) as client:
             response = await client.get(
-                f"{self.base_url}/rest/v1/nynsa.profiles",
+                f"{self.base_url}/rest/v1/profiles",
                 headers=self.headers(),
                 params={"select":"*","limit":"1"},
             )
@@ -52,16 +80,123 @@ class SupabasePlatformRepository(SupabaseRepository):
     async def list_memberships(self) -> list[dict[str, Any]]:
         async with httpx.AsyncClient(timeout=10) as client:
             response = await client.get(
-                f"{self.base_url}/rest/v1/nynsa.memberships",
+                f"{self.base_url}/rest/v1/memberships",
                 headers=self.headers(),
-                params={"select":"*,business:nynsa.businesses(*)","status":"eq.ACTIVE","order":"created_at.desc"},
+                params={
+                    "select": "*,business:businesses(*,subscription:subscriptions(state),branches(*)),"
+                    "branch_assignments:branch_assignments(*,branch:branches(*))",
+                    "status": "eq.ACTIVE",
+                    "order": "created_at.desc",
+                },
             )
         return self.handle(response)
+
+    async def get_business_subscription(self, business_id: str) -> dict[str, Any] | None:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.get(
+                f"{self.base_url}/rest/v1/subscriptions",
+                headers=self.headers(),
+                params={
+                    "business_id": f"eq.{business_id}",
+                    "select": "*,plan:plans(name,price,currency,interval)",
+                    "limit": "1",
+                },
+            )
+        records = self.handle(response)
+        return records[0] if records else None
+
+    async def list_invoices(self, business_id: str) -> list[dict[str, Any]]:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.get(
+                f"{self.base_url}/rest/v1/invoices",
+                headers=self.headers(),
+                params={
+                    "business_id": f"eq.{business_id}",
+                    "select": "invoice_number,amount,currency,due_at,status,created_at",
+                    "order": "created_at.desc",
+                },
+            )
+        return self.handle(response)
+
+    async def get_platform_admin(self, user_id: str) -> dict[str, Any] | None:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.get(
+                f"{self.base_url}/rest/v1/platform_admins",
+                headers=self.headers(),
+                params={"user_id": f"eq.{user_id}", "select": "*", "limit": "1"},
+            )
+        records = self.handle(response)
+        return records[0] if records else None
+
+    async def is_active_session(self, session_id: str, user_id: str) -> bool:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(
+                f"{self.base_url}/rest/v1/rpc/is_active_session",
+                headers=self.headers(),
+                json={"p_session_id": session_id, "p_user_id": user_id},
+            )
+        return bool(self.handle(response))
+
+    async def is_business_subscription_active(self, business_id: str) -> bool:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(
+                f"{self.base_url}/rest/v1/rpc/is_business_subscription_active",
+                headers=self.headers(),
+                json={"p_business_id": business_id},
+            )
+        return bool(self.handle(response))
+
+    async def resolve_staff_email(
+        self,
+        business_uid: str | None,
+        staff_id: str,
+    ) -> str | None:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(
+                f"{self.base_url}/rest/v1/rpc/resolve_staff_email",
+                headers=self.privileged_headers(),
+                json={"p_business_uid": business_uid, "p_staff_id": staff_id},
+            )
+        return self.handle(response)
+
+    async def record_auth_event(self, payload: dict[str, Any]) -> None:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(
+                f"{self.base_url}/rest/v1/rpc/record_auth_event",
+                headers=self.privileged_headers(),
+                json={"p_event": payload},
+            )
+        self.handle(response)
+
+    async def complete_password_change(self, user_id: str) -> None:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(
+                f"{self.base_url}/rest/v1/rpc/complete_password_change",
+                headers=self.privileged_headers(),
+                json={"p_user_id": user_id},
+            )
+        self.handle(response)
+
+    async def is_signin_rate_limited(
+        self,
+        account_hash: str,
+        ip_hash: str,
+    ) -> bool:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(
+                f"{self.base_url}/rest/v1/rpc/is_signin_rate_limited",
+                headers=self.privileged_headers(),
+                json={
+                    "p_account_hash": account_hash,
+                    "p_ip_hash": ip_hash,
+                },
+            )
+        return bool(self.handle(response))
 
     async def list_products(self) -> list[dict[str, Any]]:
         async with httpx.AsyncClient(timeout=10) as client:
             response = await client.get(
-                f"{self.base_url}/rest/v1/nynsa.products",
+                f"{self.base_url}/rest/v1/products",
                 headers=self.headers(),
                 params={"select": "*", "order": "name.asc"},
             )
@@ -70,7 +205,7 @@ class SupabasePlatformRepository(SupabaseRepository):
     async def list_businesses(self) -> list[dict[str, Any]]:
         async with httpx.AsyncClient(timeout=10) as client:
             response = await client.get(
-                f"{self.base_url}/rest/v1/nynsa.businesses",
+                f"{self.base_url}/rest/v1/businesses",
                 headers=self.headers(),
                 params={"select": "*", "order": "created_at.desc"},
             )
@@ -79,7 +214,7 @@ class SupabasePlatformRepository(SupabaseRepository):
     async def create_application(self, payload: dict[str, Any]) -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=10) as client:
             response = await client.post(
-                f"{self.base_url}/rest/v1/nynsa.business_applications",
+                f"{self.base_url}/rest/v1/business_applications",
                 headers={**self.headers(), "Prefer": "return=representation"},
                 json=payload,
             )
@@ -89,7 +224,7 @@ class SupabasePlatformRepository(SupabaseRepository):
     async def list_applications(self) -> list[dict[str, Any]]:
         async with httpx.AsyncClient(timeout=10) as client:
             response = await client.get(
-                f"{self.base_url}/rest/v1/nynsa.business_applications",
+                f"{self.base_url}/rest/v1/business_applications",
                 headers=self.headers(),
                 params={"select": "*", "order": "submitted_at.desc"},
             )
@@ -98,7 +233,7 @@ class SupabasePlatformRepository(SupabaseRepository):
     async def approve_application(self, application_id: str) -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=15) as client:
             response = await client.post(
-                f"{self.base_url}/rest/v1/rpc/nynsa.approve_application",
+                f"{self.base_url}/rest/v1/rpc/approve_application",
                 headers={**self.headers(),"Prefer":"return=representation"},
                 json={"p_application_id": application_id},
             )
@@ -107,7 +242,7 @@ class SupabasePlatformRepository(SupabaseRepository):
     async def list_entitlements(self, business_id: str) -> list[dict[str, Any]]:
         async with httpx.AsyncClient(timeout=10) as client:
             response = await client.get(
-                f"{self.base_url}/rest/v1/nynsa.business_entitlements",
+                f"{self.base_url}/rest/v1/business_entitlements",
                 headers=self.headers(),
                 params={"business_id":"eq."+business_id,"select":"*,product:nynsa.products(*)"},
             )
@@ -117,7 +252,7 @@ class SupabasePlatformRepository(SupabaseRepository):
         product_response = await self._get_product(product_key)
         async with httpx.AsyncClient(timeout=10) as client:
             response = await client.post(
-                f"{self.base_url}/rest/v1/nynsa.business_entitlements",
+                f"{self.base_url}/rest/v1/business_entitlements",
                 headers={**self.headers(),"Prefer":"resolution=merge-duplicates,return=representation"},
                 json={
                     "business_id": business_id,
@@ -130,7 +265,7 @@ class SupabasePlatformRepository(SupabaseRepository):
     async def _get_product(self, product_key: str) -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=10) as client:
             response = await client.get(
-                f"{self.base_url}/rest/v1/nynsa.products",
+                f"{self.base_url}/rest/v1/products",
                 headers=self.headers(),
                 params={"key":"eq."+product_key,"select":"id,key","limit":"1"},
             )
@@ -142,7 +277,7 @@ class SupabasePlatformRepository(SupabaseRepository):
     async def create_invitation(self, payload: dict[str, Any]) -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=15) as client:
             response = await client.post(
-                f"{self.base_url}/rest/v1/rpc/nynsa.create_business_invitation",
+                f"{self.base_url}/rest/v1/rpc/create_business_invitation",
                 headers={**self.headers(),"Prefer":"return=representation"},
                 json={
                     "p_business_id": payload["business_id"],
@@ -157,7 +292,7 @@ class SupabasePlatformRepository(SupabaseRepository):
     async def accept_invitation(self, invitation_token: str) -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=15) as client:
             response = await client.post(
-                f"{self.base_url}/rest/v1/rpc/nynsa.accept_business_invitation",
+                f"{self.base_url}/rest/v1/rpc/accept_business_invitation",
                 headers={**self.headers(),"Prefer":"return=representation"},
                 json={"p_invitation_token": invitation_token},
             )
@@ -166,7 +301,7 @@ class SupabasePlatformRepository(SupabaseRepository):
     async def list_invitations(self, business_id: str) -> list[dict[str, Any]]:
         async with httpx.AsyncClient(timeout=10) as client:
             response = await client.get(
-                f"{self.base_url}/rest/v1/nynsa.business_invitations",
+                f"{self.base_url}/rest/v1/business_invitations",
                 headers=self.headers(),
                 params={"business_id":"eq."+business_id,"select":"*","order":"created_at.desc"},
             )
@@ -175,7 +310,7 @@ class SupabasePlatformRepository(SupabaseRepository):
     async def revoke_invitation(self, invitation_id: str) -> Any:
         async with httpx.AsyncClient(timeout=15) as client:
             response = await client.post(
-                f"{self.base_url}/rest/v1/rpc/nynsa.revoke_business_invitation",
+                f"{self.base_url}/rest/v1/rpc/revoke_business_invitation",
                 headers={**self.headers(),"Prefer":"return=representation"},
                 json={"p_invitation_id": invitation_id},
             )

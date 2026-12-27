@@ -1,7 +1,10 @@
 from fastapi.testclient import TestClient
 from pathlib import Path
+import asyncio
+import pytest
+from pydantic import ValidationError
 
-from backend.app import app, settings
+from backend.app import BusinessLoginRequest, app, probe_database, settings
 
 
 client = TestClient(app)
@@ -20,6 +23,73 @@ def test_readiness_does_not_claim_external_services():
     assert body["status"] == "ready"
     assert body["mode"] == "in_memory_development"
     assert body["supabase"] in ("configured", "not_configured")
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected"),
+    [(200, True), (401, False), (404, False), (503, False)],
+)
+def test_database_probe_checks_nynsa_schema_and_rejects_http_errors(
+    monkeypatch,
+    status_code,
+    expected,
+):
+    class FakeResponse:
+        def __init__(self, status):
+            self.status_code = status
+
+    class FakeClient:
+        def __init__(self, *, timeout):
+            self.timeout = timeout
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def get(self, url, *, headers, params):
+            assert url == "https://database.example/rest/v1/products"
+            assert headers["Accept-Profile"] == "nynsa"
+            assert headers["apikey"] == "test-secret"
+            assert headers["Authorization"] == "Bearer test-secret"
+            assert params == {"select": "id", "limit": "1"}
+            return FakeResponse(status_code)
+
+    monkeypatch.setattr(settings, "supabase_url", "https://database.example")
+    monkeypatch.setattr(settings, "supabase_anon_key", "test-publishable")
+    monkeypatch.setattr(settings, "supabase_secret_key", "test-secret")
+    monkeypatch.setattr("backend.app.httpx.AsyncClient", FakeClient)
+
+    assert asyncio.run(probe_database()) is expected
+
+
+@pytest.mark.parametrize(
+    ("reachable", "expected_status", "expected_database"),
+    [(True, 200, "reachable"), (False, 503, "unreachable")],
+)
+def test_production_readiness_requires_database_probe(
+    monkeypatch,
+    reachable,
+    expected_status,
+    expected_database,
+):
+    async def database_probe():
+        return reachable
+
+    monkeypatch.setattr(settings, "app_env", "production")
+    monkeypatch.setattr(settings, "supabase_url", "https://database.example")
+    monkeypatch.setattr(settings, "supabase_anon_key", "test-publishable")
+    monkeypatch.setattr(settings, "supabase_secret_key", "test-secret")
+    monkeypatch.setattr("backend.app.probe_database", database_probe)
+
+    response = client.get("/api/v1/ready")
+
+    assert response.status_code == expected_status
+    if expected_status == 503:
+        assert response.json()["error"]["code"] == "DATABASE_UNAVAILABLE"
+    else:
+        assert response.json()["database"] == expected_database
 
 
 def test_register_and_application_workflow():
@@ -336,111 +406,222 @@ def test_supabase_auth_routes_fail_safely_when_not_configured():
         "email": "login@example.com",
         "password": "StrongPass1!",
     })
-    assert login.status_code == 503
-    assert login.json()["error"]["code"] == "SUPABASE_NOT_CONFIGURED"
+    assert login.status_code == 403
 
     signup = client.post("/api/v1/auth/signup", json={
         "email": "signup@example.com",
         "password": "StrongPass1!",
     })
-    assert signup.status_code == 503
+    assert signup.status_code == 403
+    assert signup.json()["error"]["code"] == "INVITATION_REQUIRED"
+
+    business_login = client.post("/api/v1/auth/business/login", json={
+        "business_id": "0001000001",
+        "business_name": "Test Business",
+        "position": "owner",
+        "login_id": "login@example.com",
+        "password": "StrongPass1!",
+    })
+    assert business_login.status_code == 503
+    assert business_login.json()["error"]["code"] == "SUPABASE_NOT_CONFIGURED"
+
+    admin_login = client.post("/api/v1/auth/admin/login", json={
+        "email": "admin@example.com",
+        "position": "CTO",
+        "password": "StrongPass1!",
+    })
+    assert admin_login.status_code == 503
     refresh = client.post("/api/v1/auth/refresh", json={
         "refresh_token": "not-a-real-refresh-token",
+        "portal": "business",
+        "position": "owner",
     })
     assert refresh.status_code == 503
 
 
 def test_production_rejects_development_user_header():
     previous_environment = settings.app_env
-    settings.app_env = "production"
-    register = client.post("/api/v1/users/register", json={
-        "email": "production-test@example.com",
-        "display_name": "Production Test",
-    })
-    user_id = register.json()["id"]
-    denied = client.get(
-        "/api/v1/workspaces",
-        headers={"X-User-ID": user_id},
+    try:
+        settings.app_env = "production"
+        register = client.post("/api/v1/users/register", json={
+            "email": "production-test@example.com",
+            "display_name": "Production Test",
+        })
+        denied = client.get(
+            "/api/v1/workspaces",
+            headers={"X-User-ID": "10000000-0000-0000-0000-000000000001"},
+        )
+        assert register.status_code == 403
+        assert denied.status_code == 401
+    finally:
+        settings.app_env = previous_environment
+
+
+def test_admin_portal_cannot_bypass_supabase_with_development_identity():
+    previous_environment = settings.app_env
+    try:
+        settings.app_env = "development"
+        register = client.post("/api/v1/users/register", json={
+            "email": "admin@example.com",
+            "display_name": "NYNSA Admin",
+        })
+        from backend.app import store
+        store.set_platform_admin(register.json()["id"], "CTO")
+
+        response = client.post("/api/v1/auth/admin/login", json={
+            "email": "admin@example.com",
+            "position": "CTO",
+            "password": "DevelopmentOnly1!",
+        })
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "SUPABASE_NOT_CONFIGURED"
+    finally:
+        settings.app_env = previous_environment
+
+
+def test_business_signin_requires_password_validation_by_supabase():
+    previous_environment = settings.app_env
+    try:
+        settings.app_env = "development"
+        client.post("/api/v1/users/register", json={
+            "email": "portal-owner@example.com",
+            "display_name": "Portal Owner",
+        })
+        response = client.post("/api/v1/auth/business/login", json={
+            "business_id": "0001000001",
+            "business_name": "Portal Fashion House",
+            "position": "owner",
+            "login_id": "portal-owner@example.com",
+            "password": "DevelopmentOnly1!",
+        })
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "SUPABASE_NOT_CONFIGURED"
+        staff_response = client.post("/api/v1/auth/business/login", json={
+            "business_name": "Portal Fashion House",
+            "position": "staff",
+            "login_id": "0012000001",
+            "password": "DevelopmentOnly1!",
+        })
+        assert staff_response.status_code == 503
+        assert staff_response.json()["error"]["code"] == "SUPABASE_NOT_CONFIGURED"
+    finally:
+        settings.app_env = previous_environment
+
+
+def test_business_membership_match_uses_normalized_names_and_branch_role():
+    from backend.app import matching_business_membership
+
+    memberships = [{
+        "status": "ACTIVE",
+        "role_key": "staff",
+        "staff_id": "0012000001",
+        "business": {
+            "id": "business-id",
+            "business_uid": "0012000042",
+            "display_name": "  Example  Business ",
+            "status": "ACTIVE",
+            "subscription": {"state": "ACTIVE"},
+            "branches": [],
+        },
+        "branch_assignments": [{
+            "role_key": "manager",
+            "status": "ACTIVE",
+            "branch": {"id": "branch-id", "name": "Main", "status": "ACTIVE"},
+        }, {
+            "role_key": "staff",
+            "status": "ACTIVE",
+            "branch": {"id": "branch-id", "name": "Main", "status": "ACTIVE"},
+        }],
+    }]
+    result = matching_business_membership(
+        memberships,
+        "0012000042",
+        "example business",
+        "manager",
     )
-    settings.app_env = previous_environment
-    assert denied.status_code == 401
+    assert result is not None
+    assert result[2][0]["id"] == "branch-id"
+    assert matching_business_membership(
+        memberships,
+        "0012000042",
+        "example business",
+        "staff",
+    ) is not None
+    assert matching_business_membership(
+        memberships,
+        None,
+        "example business",
+        "staff",
+    ) is not None
+
+    duplicate_business = {
+        **memberships[0],
+        "staff_id": "0013000001",
+        "business": {
+            **memberships[0]["business"],
+            "id": "another-business-id",
+            "business_uid": "0013000042",
+        },
+    }
+    assert matching_business_membership(
+        [memberships[0], duplicate_business],
+        None,
+        "example business",
+        "staff",
+    ) is None
+    assert matching_business_membership(
+        [memberships[0], duplicate_business],
+        None,
+        "example business",
+        "staff",
+        "0012000001",
+    ) is not None
 
 
-def test_admin_portal_position_bound_verification():
-    register = client.post("/api/v1/users/register", json={
-        "email": "admin@example.com",
-        "display_name": "NYNSA Admin",
-    })
-    user_id = register.json()["id"]
-    from backend.app import store
-    store.set_platform_admin(user_id, "CTO")
-
-    denied = client.post("/api/v1/auth/admin/login", json={
-        "email": "admin@example.com",
-        "position": "CEO",
-        "password": "DevelopmentOnly1!",
-    })
-    allowed = client.post("/api/v1/auth/admin/login", json={
-        "email": "admin@example.com",
-        "position": "CTO",
-        "password": "DevelopmentOnly1!",
-    })
-    assert denied.status_code == 403
-    assert denied.json()["error"]["code"] == "ADMIN_AUTHORITY_DENIED"
-    assert allowed.status_code == 200
-    assert allowed.json()["destination"] == "/admin/technology"
-
-
-def test_business_portal_requires_matching_id_name_username_and_role():
-    register = client.post("/api/v1/users/register", json={
-        "email": "portal-owner@example.com",
-        "display_name": "Portal Owner",
-    })
-    user_id = register.json()["id"]
-    settings.app_env = "development"
-    settings.platform_admin_user_ids = user_id
-    headers = {"X-User-ID": user_id}
-    application = client.post(
-        "/api/v1/applications",
-        headers=headers,
-        json={"business_name": "Portal Fashion House"},
-    ).json()
-    client.post(
-        f"/api/v1/applications/{application['id']}/approve",
-        headers=headers,
+def test_business_login_requires_uid_for_admin_roles_but_not_staff():
+    staff_login = BusinessLoginRequest(
+        business_name="Example Business",
+        position="staff",
+        login_id="0012000001",
+        password="StrongPass1!",
     )
-    workspaces = client.get("/api/v1/workspaces", headers=headers).json()
-    business = workspaces["workspaces"][0]["business"]
+    assert staff_login.business_id is None
 
-    allowed = client.post("/api/v1/auth/business/login", json={
-        "business_id": business["public_id"],
-        "business_name": "Portal Fashion House",
-        "position": "Business Owner",
-        "email": "portal-owner@example.com",
-        "username": "owner",
-        "password": "DevelopmentOnly1!",
-    })
-    wrong_name = client.post("/api/v1/auth/business/login", json={
-        "business_id": business["public_id"],
-        "business_name": "Wrong Name",
-        "position": "Business Owner",
-        "email": "portal-owner@example.com",
-        "username": "owner",
-        "password": "DevelopmentOnly1!",
-    })
-    wrong_role = client.post("/api/v1/auth/business/login", json={
-        "business_id": business["public_id"],
-        "business_name": "Portal Fashion House",
-        "position": "Accountant",
-        "email": "portal-owner@example.com",
-        "username": "owner",
-        "password": "DevelopmentOnly1!",
-    })
-    assert allowed.status_code == 200
-    assert allowed.json()["destination"] == "/business/overview"
-    assert wrong_name.status_code == 403
-    assert wrong_name.json()["error"]["code"] == "BUSINESS_NOT_VERIFIED"
-    assert wrong_role.status_code == 403
+    for role in ("owner", "manager"):
+        with pytest.raises(ValidationError):
+            BusinessLoginRequest(
+                business_name="Example Business",
+                position=role,
+                login_id="owner@example.com",
+                password="StrongPass1!",
+            )
+
+
+def test_client_ip_uses_forwarded_header_only_for_configured_proxy():
+    from starlette.requests import Request
+    from backend.app import request_ip
+
+    def make_request(peer_ip: str) -> Request:
+        return Request({
+            "type": "http",
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/",
+            "raw_path": b"/",
+            "query_string": b"",
+            "headers": [(b"x-forwarded-for", b"198.51.100.24, 10.0.0.1")],
+            "client": (peer_ip, 12345),
+            "server": ("testserver", 80),
+        })
+
+    previous_proxies = settings.trusted_proxy_ips
+    try:
+        settings.trusted_proxy_ips = "10.0.0.0/8"
+        assert request_ip(make_request("192.0.2.10")) == "192.0.2.10"
+        assert request_ip(make_request("10.0.0.2")) == "198.51.100.24"
+    finally:
+        settings.trusted_proxy_ips = previous_proxies
 
 
 def test_owner_invitation_is_hashed_expiring_and_single_use():
@@ -513,10 +694,9 @@ def test_login_page_contains_working_control_contract():
     html = Path("frontend/index.html").read_text(encoding="utf-8")
     javascript = Path("frontend/app.js").read_text(encoding="utf-8")
     required_ids = [
-        "choose-administrator",
-        "choose-business",
         "administrator-form",
         "business-form",
+        "administrator-link",
         "admin-recovery",
         "business-recovery",
         "privacy-security",
@@ -528,8 +708,8 @@ def test_login_page_contains_working_control_contract():
         assert f'id="{element_id}"' in html
     assert "event.preventEvent" not in javascript
     assert 'grid-template-columns: 48% 52%' in Path("frontend/styles.css").read_text(encoding="utf-8")
-    assert 'id="portal-selector"' in html
     assert 'id="administrator-form" class="login-form" hidden' in html
-    assert 'id="business-form" class="login-form" hidden' in html
+    assert 'id="business-form" class="login-form">' in html
     assert 'id="forgot-password-form" class="login-form" hidden' in html
-    assert 'id="mfa-verification-form" class="login-form" hidden' in html
+    assert 'id="password-change-form" class="login-form" hidden' in html
+    assert 'class="mfa-field" hidden' in html

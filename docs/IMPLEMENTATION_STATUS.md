@@ -1,82 +1,36 @@
 # NYNSA TECH Implementation Status
 
-**Permanent working directory:** `C:\Users\HP\Documents\NYNSA-TECH\platform`
+## Implemented in the repository
 
-## Functional in this foundation
+- Business-first sign-in and a separate NYNSA administrator sign-in, both routed through the FastAPI API and Supabase Auth.
+- Staff sign-in does not ask for a Business UID; owners and managers must provide it. Server-side membership checks reject ambiguous same-name businesses.
+- JWT verification, business/branch membership checks, MFA enforcement for owners, managers and administrators, session refresh/logout, password recovery, and forced password-change handling.
+- Per-request session/profile checks and user-token PostgREST repositories so database reads remain subject to RLS.
+- Additive PostgreSQL migrations for 10-digit business UIDs, Head Office branches, branch assignments, role checks, session activity, sign-in throttling, and audit events, applied to the new NYNSA Supabase project.
+- A 27-assertion pgTAP suite for business and branch visibility, membership visibility, and selected table grants, executed against the linked project through Supabase's SQL query API.
+- Responsive sign-in/workspace UI with business and branch switching, owner billing read view, and shared-computer idle sign-out.
+- GitHub Actions jobs for Python tests, frontend build/syntax checks, and local Supabase migration/RLS tests.
 
-- FastAPI application startup and centralised health/readiness endpoints.
-- Static HTML/CSS/JavaScript landing and workspace shell.
-- Local in-memory registration, business application, approval, membership, and workspace resolution.
-- Granular permission catalogue and server-side tenant membership checks.
-- Explicit platform-admin configuration boundary.
-- Server-controlled subscription transition state machine.
-- Support-access request records with tenant membership checks.
-- Notification and account API interfaces.
-- Deterministic AI test adapter; no live provider call.
-- Legacy RetailOS adapter boundary that remains intentionally unimplemented.
-- Development bearer-token identity verification and explicit Supabase Auth adapter boundary.
-- Active business context resolution through `X-Business-ID` with membership validation.
-- In-memory product entitlements with owner-only grant control.
-- Cross-tenant and unauthorised privileged-operation tests.
-- Supabase Auth HTTP verification and login/signup/recovery proxy boundaries.
-- Admin and business portal UI flows with position-bound and tenant-bound login verification.
-- Owner-controlled invitation creation, hashed-token storage, expiry and single-use acceptance.
-- Real Supabase Auth login, signup, logout, recovery, refresh and password-update proxy routes.
-- Supabase/PostgREST persistent repository implementations selected only for production configuration.
-- Transactional approval and invitation RPC proposals for Supabase PostgreSQL.
-- User-scoped RetailOS read adapters for products, inventory and sales; live verification remains blocked by credentials and mapping approval.
-- Additive PostgreSQL platform schema migration proposal and pgTAP test suite.
-- Supabase/PostgREST repository implementation for user-scoped persistent operations.
-- Product, entitlement, subscription, invoice, payment, audit, notification, support and RetailOS metadata tables in the migration proposal.
-- No live Supabase, payment-provider, Groq, email, or production deployment integration.
+These are repository implementations, not proof of a verified production deployment.
 
-## Partial
+## Incomplete product workflows
 
-- Authentication: development bearer tokens and local identity work; live Supabase JWT verification is not integrated.
-- Business onboarding: real application state and approval in memory; no durable database or email verification.
-- Workspace switching: membership resolution exists, but a persistent UI role/admin shell is incomplete.
-- Subscriptions: transition model exists; billing events, renewal scheduling, grace periods, and provider verification are not implemented.
-- Support access: request records exist; owner consent, approval, expiry enforcement, and access session issuance are not implemented.
-- Notifications: API and empty UI state exist; delivery, persistence, and real events are not implemented.
-- Account settings: identity display exists; update, reset, invitation, and MFA flows are not implemented.
-- RetailOS: only adapter boundary; no sales, inventory, procurement, customer, expense, or reporting operations.
-- AI: provider interface and deterministic test double exist; live Groq calls, tenant policies, rate limits, usage records, and human-confirmed actions are not implemented.
+- NYNSA administrator dashboards and position-specific actions are not implemented; the UI still identifies the workspace as unavailable.
+- Company setup, branch creation/closure, branch transfers, owner/manager staff provisioning, temporary passwords, optional staff email, and CSV onboarding are not complete.
+- Authenticator enrollment/recovery and identity-checked account recovery are not complete. MFA is required for protected roles, but first-time setup needs a user-facing workflow.
+- Permission overrides are stored in the schema but are not yet incorporated into the database permission evaluator.
+- Payment processing, billing changes, company orders, and broader business operations are not implemented as complete live product workflows.
+- The SQL RLS test covers platform business/branch metadata; there is no NYNSA orders table in this schema to prove order-row isolation.
 
-## Not implemented
+## Verification and deployment status
 
-- A production Supabase database adapter or migrations.
-- Platform-wide business administration UI.
-- Durable audit storage and immutable audit semantics.
-- Database RLS verification or live grant changes.
-- Live payment merchant/provider integration.
-- Real notification delivery.
-- Real user invitation, MFA, password reset, or session management.
-- Production payment, billing, support, and AI secrets.
+- Latest local checks: Python compilation and 30 Python tests passed; `npm run build` passed; `git diff --check` passed.
+- Created and linked Supabase project `nxzubwvjwetlbhzrdkbo` (`nynsa-tech-platform`, Frankfurt, free nano tier). All four NYNSA migrations are recorded remotely. The PostgREST readiness query returned HTTP 200 after exposing `nynsa` and granting the server role read access only to the global product catalog.
+- The pgTAP script returned plan `1..27` through `supabase db query --linked --file`. The standard `supabase test db --linked` command remains Docker-dependent. Whole-project lint reports an error in Supabase's built-in `extensions.domain_type_is`; the NYNSA-owned functions had no findings in that lint result. A schema-filtered lint attempt could not establish its temporary database connection.
+- The new project is on the free nano tier; it may pause after inactivity and has no automatic backups. Do not treat it as a production database for major businesses.
+- The production readiness probe change has not been deployed to Render. Render's dashboard requires a separate SSO sign-in, and the CLI does not expose environment-variable updates; production Supabase keys have not been installed in Render.
+- The GitHub Actions workflow is local but has not been published, so there is no hosted CI result yet.
+- A Vercel preview is deployed at https://nynsa-tech-platform-r8u93pq7p-lumora10.vercel.app. A separate production-target deployment was created with domain promotion disabled; the existing production domain was not changed. Both unique deployment URLs are protected by the Vercel project's SSO setting.
+- The deployed Render API has not been configured against the new database and is not verified healthy. `render.yaml` now points at the new project and Vercel production origin, but production activation still requires configuring secret keys, trusted proxy ranges, custom SMTP, approved hosting plans, and a deployment. The existing production website has not been updated by this task.
 
-## Safety boundaries
-
-No migration or production resource was changed. No secret value is stored in source. The local store is explicitly in-memory and resets when the server restarts.
-
-## External activation blockers
-
-- Supabase project URL, publishable key and server secret key are required for live authentication and persistence.
-- A Supabase database test environment or accessible PostgreSQL instance is required to execute pgTAP RLS tests.
-- Live RetailOS mapping requires read-only project verification and explicit approval for an integration migration.
-- Provider credentials are required for real payment, notification and AI operations.
-
-## Live deployment evidence
-
-- Frontend: `https://nynsa-tech-platform.vercel.app`
-- Backend: `https://nynsa-tech-api.onrender.com`
-- GitHub: `https://github.com/fanboysfc-cmyk/nynsa-tech`
-- Supabase project: `nynsa-tech` (`wnateoibgzgrvmwzkpph`)
-- Frontend root: HTTP 200.
-- Render `/health`: HTTP 200.
-- Render `/api/v1/health`: HTTP 200.
-- Render `/api/v1/ready`: HTTP 200 and reports database reachable.
-- Vercel `/api/v1/health`, `/api/v1/ready`, and `/api/v1/public/auth-config`: HTTP 200.
-- Invalid live login: HTTP 401 with a generic auth error.
-- Invalid live refresh: HTTP 401 with a generic session-expired error.
-- Platform migration: applied successfully to the new Supabase project.
-- Live rollback-only RLS test: Tenant A saw exactly one of two test businesses.
-- `anon` direct access: PostgreSQL permission denied.
+Do not treat the platform as production-ready until the incomplete workflows are implemented and the database migration and tenant-isolation tests pass against a verified test environment.

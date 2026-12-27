@@ -1,8 +1,12 @@
-# Migration proposals
+# NYNSA platform migrations
 
-`20261226190000_nynsa_platform_core.sql` is an additive, review-only proposal for the unified platform schema.
+The NYNSA platform schema and branch/auth guard migrations have been applied to
+the fresh Supabase project `nynsa-tech-platform`
+(`nxzubwvjwetlbhzrdkbo`, organization `nynsa-tech`, region `eu-central-1`).
+The historical Clothing Retail OS project `nhiqjhskepffduwmrggs` was not
+modified.
 
-It includes:
+The migration set includes:
 
 - Platform profiles and administrators.
 - Businesses and applications.
@@ -11,12 +15,20 @@ It includes:
 - Invoices, payment attempts/events and notification outbox.
 - Support access grants and audit events.
 - RetailOS legacy mapping metadata.
-- Basic RLS policies and least-privilege authenticated grants.
+- Branches and branch assignments, tenant/branch RLS policies, session limits,
+  sign-in throttling, and the server-only readiness-catalog grant.
 
-It has not been applied or live-verified. Future migration approval must still:
+The 27-assertion pgTAP suite completed against the linked database through
+`supabase db query --linked --file`, which avoids Docker. The standard
+`supabase test db --linked` runner remains unavailable on this workstation
+because it requires Docker's `pg_prove` image. Future migrations must still:
 
 1. Be reviewed against a verified live catalog.
 2. Add no destructive operations.
 3. Preserve existing `public` RetailOS compatibility.
-4. Include staging RLS/grant tests.
-5. Be approved for the existing project `nhiqjhskepffduwmrggs`.
+4. Include staging RLS/grant tests before deployment.
+
+The linked project currently uses the free nano tier. It can pause after
+inactivity and does not include automatic backups, so it is not production-ready
+for major businesses. The Render blueprint points to this new project, but
+Render's runtime secrets and production deployment still need configuration.

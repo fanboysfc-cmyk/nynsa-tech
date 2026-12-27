@@ -1,15 +1,19 @@
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from pathlib import Path
-import httpx
 import hashlib
+import hmac
+import ipaddress
+import logging
+import httpx
 from datetime import datetime, timezone
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from backend.config import get_settings
 from backend.domain import ApplicationStatus, Permission
@@ -17,10 +21,16 @@ from backend.errors import PlatformError, platform_error_handler
 from backend.services import AuthorisationService
 from backend.store import InMemoryStore
 from backend.auth import AuthenticationError, InMemoryDevelopmentAuth, SupabaseAuthAdapter
-from backend.repositories import SupabasePlatformRepository, SupabaseRetailOSRepository
+from backend.repositories import (
+    RecordNotFound,
+    RepositoryError,
+    SupabasePlatformRepository,
+    SupabaseRetailOSRepository,
+)
 
 
 ROOT = Path(__file__).resolve().parent.parent
+logger = logging.getLogger(__name__)
 
 
 class RegisterRequest(BaseModel):
@@ -57,6 +67,10 @@ class RecoveryRequest(BaseModel):
 
 class RefreshRequest(BaseModel):
     refresh_token: str = Field(min_length=10, max_length=2048)
+    portal: str = Field(pattern=r"^(business|administrator)$")
+    business_id: str | None = Field(default=None, min_length=36, max_length=36)
+    branch_id: str | None = Field(default=None, min_length=36, max_length=36)
+    position: str = Field(min_length=2, max_length=100)
 
 
 class PasswordResetRequest(BaseModel):
@@ -67,15 +81,27 @@ class AdminLoginRequest(BaseModel):
     email: str = Field(min_length=3, max_length=254)
     position: str = Field(min_length=2, max_length=100)
     password: str = Field(min_length=8, max_length=128)
+    mfa_code: str | None = Field(default=None, pattern=r"^[0-9]{6}$")
 
 
 class BusinessLoginRequest(BaseModel):
-    business_id: str = Field(min_length=3, max_length=32)
+    business_id: str | None = Field(default=None, min_length=10, max_length=10)
     business_name: str = Field(min_length=2, max_length=160)
     position: str = Field(min_length=2, max_length=100)
-    email: str = Field(min_length=3, max_length=254)
-    username: str = Field(min_length=2, max_length=100)
+    login_id: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=8, max_length=128)
+    mfa_code: str | None = Field(default=None, pattern=r"^[0-9]{6}$")
+
+    @model_validator(mode="after")
+    def validate_business_uid(self):
+        role = " ".join(self.position.casefold().split())
+        if role in ("owner", "manager") and self.business_id is None:
+            raise ValueError("Business UID is required for owners and managers")
+        if self.business_id is not None and (
+            not self.business_id.isascii() or not self.business_id.isdigit()
+        ):
+            raise ValueError("Business UID must contain ten digits")
+        return self
 
 
 class InvitationRequest(BaseModel):
@@ -92,6 +118,7 @@ async def lifespan(app: FastAPI):
             name for name, value in (
                 ("SUPABASE_URL", settings.supabase_url),
                 ("SUPABASE_ANON_KEY", settings.supabase_anon_key),
+                ("SUPABASE_SECRET_KEY", settings.supabase_secret_key),
             ) if not value
         ]
         if missing:
@@ -113,15 +140,28 @@ development_auth = InMemoryDevelopmentAuth(store.development_tokens)
 supabase_auth = SupabaseAuthAdapter(
     settings.supabase_url,
     settings.supabase_anon_key,
+    settings.supabase_secret_key,
+    settings.supabase_jwt_secret,
 )
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Business-ID"],
+    allow_headers=["Authorization", "Content-Type", "X-Business-ID", "X-Branch-ID"],
 )
 app.add_exception_handler(PlatformError, platform_error_handler)
+
+
+@app.exception_handler(RequestValidationError)
+async def auth_validation_error_handler(request: Request, exc: RequestValidationError):
+    if request.url.path.startswith("/api/v1/auth/"):
+        return JSONResponse(
+            status_code=401,
+            content={"error": {"code": "AUTH_INVALID", "message": "Those details don’t match."}},
+        )
+    from fastapi.exception_handlers import request_validation_exception_handler
+    return await request_validation_exception_handler(request, exc)
 
 
 async def identity_from_header(
@@ -138,9 +178,37 @@ async def identity_from_header(
             if subject in store.users:
                 return subject
         try:
-            subject = await supabase_auth.verify_bearer_token(token)
+            claims = await supabase_auth.verify_access_token(token)
         except AuthenticationError as exc:
             raise PlatformError(401, "UNAUTHENTICATED", str(exc)) from exc
+        subject = str(claims["sub"])
+        if settings.app_env == "production":
+            repository = platform_repository(authorization)
+            try:
+                active = await repository.is_active_session(
+                    str(claims["session_id"]),
+                    subject,
+                )
+                if not active:
+                    raise PlatformError(401, "UNAUTHENTICATED", "Please sign in again.")
+                profile = await repository.get_profile()
+                if profile.get("disabled"):
+                    raise PlatformError(
+                        401,
+                        "UNAUTHENTICATED",
+                        "Your access is suspended. Contact your manager.",
+                    )
+            except RecordNotFound as exc:
+                raise PlatformError(401, "UNAUTHENTICATED", "Please sign in again.") from exc
+            except PlatformError:
+                raise
+            except (RepositoryError, httpx.HTTPError) as exc:
+                raise PlatformError(
+                    503,
+                    "SESSION_CHECK_UNAVAILABLE",
+                    "Session validation is unavailable.",
+                ) from exc
+            return subject
         if subject in store.users:
             return subject
         raise PlatformError(401, "UNAUTHENTICATED", "Unknown authenticated subject")
@@ -157,7 +225,278 @@ def platform_repository(authorization: str) -> SupabasePlatformRepository:
         settings.supabase_url,
         settings.supabase_anon_key,
         token,
+        settings.supabase_secret_key,
     )
+
+
+def system_repository() -> SupabasePlatformRepository:
+    return SupabasePlatformRepository(
+        settings.supabase_url,
+        settings.supabase_anon_key,
+        "",
+        settings.supabase_secret_key,
+    )
+
+
+def request_ip(request: Request) -> str:
+    client_host = request.client.host if request.client else ""
+    try:
+        peer_ip = ipaddress.ip_address(client_host)
+    except ValueError as exc:
+        raise PlatformError(
+            503,
+            "CLIENT_IP_UNAVAILABLE",
+            "Client address validation is unavailable.",
+        ) from exc
+    try:
+        trusted_proxy = any(
+            peer_ip in ipaddress.ip_network(network, strict=False)
+            for network in settings.trusted_proxy_ip_list
+        )
+    except ValueError as exc:
+        raise PlatformError(
+            503,
+            "TRUSTED_PROXY_CONFIGURATION_INVALID",
+            "Trusted proxy configuration is invalid.",
+        ) from exc
+    if trusted_proxy:
+        forwarded = request.headers.get("x-forwarded-for", "").split(",", 1)[0].strip()
+        try:
+            return str(ipaddress.ip_address(forwarded))
+        except ValueError as exc:
+            raise PlatformError(
+                503,
+                "CLIENT_IP_UNAVAILABLE",
+                "Forwarded client address validation is unavailable.",
+            ) from exc
+    return str(peer_ip)
+
+
+def account_hash(identifier: str) -> str:
+    return hmac.new(
+        settings.supabase_secret_key.encode(),
+        b"account:" + " ".join(identifier.casefold().split()).encode(),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def address_hash(client_ip: str) -> str:
+    return hmac.new(
+        settings.supabase_secret_key.encode(),
+        b"ip:" + client_ip.encode(),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def normalized_label(value: str) -> str:
+    return " ".join(value.casefold().split())
+
+
+async def record_auth_event(
+    request: Request,
+    identifier: str,
+    client_ip: str,
+    result: str,
+    action: str,
+    *,
+    actor_id: str | None = None,
+    business_id: str | None = None,
+    branch_id: str | None = None,
+    metadata: dict | None = None,
+) -> None:
+    try:
+        await system_repository().record_auth_event({
+            "actor_id": actor_id,
+            "business_id": business_id,
+            "branch_id": branch_id,
+            "action": action,
+            "account_hash": account_hash(identifier),
+            "ip_hash": address_hash(client_ip),
+            "source_ip": client_ip,
+            "device": request.headers.get("user-agent", "")[:500],
+            "result": result,
+            "metadata": metadata or {},
+        })
+    except (httpx.HTTPError, RepositoryError) as exc:
+        logger.exception("Unable to record required authentication audit event")
+        raise PlatformError(
+            503,
+            "AUDIT_UNAVAILABLE",
+            "Authentication auditing is unavailable.",
+        ) from exc
+
+
+async def reject_login(
+    request: Request,
+    identifier: str,
+    client_ip: str,
+    action: str,
+    *,
+    actor_id: str | None = None,
+    business_id: str | None = None,
+    branch_id: str | None = None,
+    metadata: dict | None = None,
+) -> None:
+    await record_auth_event(
+        request,
+        identifier,
+        client_ip,
+        "FAILURE",
+        action,
+        actor_id=actor_id,
+        business_id=business_id,
+        branch_id=branch_id,
+        metadata=metadata,
+    )
+    raise PlatformError(401, "AUTH_INVALID", "Those details don’t match.")
+
+
+async def check_signin_rate_limit(
+    request: Request,
+    identifier: str,
+    client_ip: str,
+) -> bool:
+    try:
+        return await system_repository().is_signin_rate_limited(
+            account_hash(identifier),
+            address_hash(client_ip),
+        )
+    except (httpx.HTTPError, RepositoryError) as exc:
+        raise PlatformError(
+            503,
+            "RATE_LIMIT_UNAVAILABLE",
+            "Sign-in protection is unavailable.",
+        ) from exc
+
+
+async def complete_mfa_if_required(
+    session: dict,
+    code: str | None,
+    client_ip: str,
+    required: bool,
+) -> dict | None:
+    token = session.get("access_token", "")
+    claims = await supabase_auth.verify_access_token(token, client_ip)
+    if not required or claims.get("aal") == "aal2":
+        return session
+
+    factors = await supabase_auth.list_mfa_factors(token, client_ip)
+    if not factors:
+        raise AuthenticationError("Those details don’t match.")
+    if code is None:
+        await supabase_auth.sign_out_locally(token, client_ip)
+        return None
+
+    factor_id = str(factors[0].get("id", ""))
+    challenge_id = await supabase_auth.challenge_mfa(factor_id, token, client_ip)
+    verified_session = await supabase_auth.verify_mfa(
+        factor_id,
+        challenge_id,
+        code,
+        token,
+        client_ip,
+    )
+    verified_claims = await supabase_auth.verify_access_token(
+        verified_session.get("access_token", ""),
+        client_ip,
+    )
+    if verified_claims.get("aal") != "aal2":
+        raise AuthenticationError("Those details don’t match.")
+    return verified_session
+
+
+def matching_business_membership(
+    memberships: list[dict],
+    business_uid: str | None,
+    business_name: str,
+    requested_role: str,
+    staff_id: str | None = None,
+) -> tuple[dict, dict, list[dict]] | None:
+    matches = []
+    for membership in memberships:
+        business = membership.get("business") or {}
+        if (
+            (business_uid is not None and business.get("business_uid") != business_uid)
+            or (staff_id is not None and membership.get("staff_id") != staff_id)
+            or normalized_label(business.get("display_name", "")) != normalized_label(business_name)
+            or normalized_label(business.get("status", "")) != "active"
+            or normalized_label(membership.get("status", "")) != "active"
+        ):
+            continue
+
+        if requested_role == "owner":
+            if membership.get("role_key") != "owner":
+                continue
+            branches = [
+                branch for branch in business.get("branches", [])
+                if normalized_label(branch.get("status", "active")) == "active"
+            ]
+        else:
+            assignments = [
+                assignment
+                for assignment in membership.get("branch_assignments", [])
+                if assignment.get("role_key") == requested_role
+                and normalized_label(assignment.get("status", "")) == "active"
+                and normalized_label((assignment.get("branch") or {}).get("status", "")) == "active"
+            ]
+            if not assignments:
+                continue
+            branches = [assignment["branch"] for assignment in assignments]
+
+        matches.append((business, membership, branches))
+    return matches[0] if len(matches) == 1 else None
+
+
+def valid_membership_role(
+    membership: dict,
+    requested_role: str,
+    branch_id: str | None,
+) -> bool:
+    if normalized_label(membership.get("status", "")) != "active":
+        return False
+    business = membership.get("business") or {}
+    if requested_role == "owner":
+        if membership.get("role_key") != "owner":
+            return False
+        branches = business.get("branches", [])
+        return branch_id is None or any(
+            branch.get("id") == branch_id
+            and normalized_label(branch.get("status", "")) == "active"
+            for branch in branches
+        )
+
+    return any(
+        assignment.get("role_key") == requested_role
+        and normalized_label(assignment.get("status", "")) == "active"
+        and (assignment.get("branch") or {}).get("id") == branch_id
+        and normalized_label((assignment.get("branch") or {}).get("status", "")) == "active"
+        for assignment in membership.get("branch_assignments", [])
+    ) if branch_id else any(
+        assignment.get("role_key") == requested_role
+        and normalized_label(assignment.get("status", "")) == "active"
+        and normalized_label((assignment.get("branch") or {}).get("status", "")) == "active"
+        for assignment in membership.get("branch_assignments", [])
+    )
+
+
+async def active_account_profile(repository: SupabasePlatformRepository) -> dict | None:
+    try:
+        profile = await repository.get_profile()
+    except RecordNotFound:
+        return None
+    if profile.get("disabled"):
+        return None
+    return profile
+
+
+async def sign_out_unreleased_session(session: dict, client_ip: str) -> None:
+    token = session.get("access_token")
+    if not token:
+        return
+    try:
+        await supabase_auth.sign_out_locally(token, client_ip)
+    except (AuthenticationError, httpx.HTTPError):
+        logger.exception("Unable to revoke an authentication session that was not issued")
 
 
 @app.get("/api/v1/health")
@@ -174,22 +513,34 @@ def render_health():
     return health()
 
 
+async def probe_database() -> bool:
+    if not settings.supabase_server_configured:
+        return False
+    async with httpx.AsyncClient(timeout=5) as client:
+        response = await client.get(
+            f"{settings.supabase_url.rstrip('/')}/rest/v1/products",
+            headers={
+                "apikey": settings.supabase_secret_key,
+                "Authorization": f"Bearer {settings.supabase_secret_key}",
+                "Accept-Profile": "nynsa",
+            },
+            params={"select": "id", "limit": "1"},
+        )
+    return 200 <= response.status_code < 300
+
+
 @app.get("/api/v1/ready")
 async def readiness():
     database_status = "not_configured"
-    if settings.supabase_configured:
+    if settings.supabase_server_configured:
         database_status = "configured"
         if settings.app_env == "production":
             try:
-                async with httpx.AsyncClient(timeout=5) as client:
-                    response = await client.get(
-                        f"{settings.supabase_url.rstrip('/')}/rest/v1/nynsa.products",
-                        headers={"apikey": settings.supabase_anon_key},
-                        params={"select":"id","limit":"1"},
-                    )
-                database_status = "reachable" if response.status_code < 500 else "unreachable"
+                database_status = "reachable" if await probe_database() else "unreachable"
             except httpx.HTTPError:
                 database_status = "unreachable"
+    elif settings.supabase_configured:
+        database_status = "server_credentials_missing"
     if settings.app_env == "production" and database_status != "reachable":
         raise PlatformError(503, "DATABASE_UNAVAILABLE", "Persistent database is not reachable")
     return {
@@ -218,202 +569,466 @@ async def me(user_id: str = Depends(identity_from_header)):
 
 @app.post("/api/v1/auth/signup")
 async def auth_signup(payload: EmailPasswordRequest):
-    if not settings.supabase_configured:
-        raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Supabase Auth is not configured")
-    async with httpx.AsyncClient(timeout=15) as client:
-        response = await client.post(
-            f"{settings.supabase_url.rstrip('/')}/auth/v1/signup",
-            headers={"apikey": settings.supabase_anon_key, "Content-Type": "application/json"},
-            json={"email": payload.email, "password": payload.password},
-        )
-    if response.status_code >= 400:
-        raise PlatformError(400, "AUTH_SIGNUP_FAILED", "The account could not be created")
-    return response.json()
+    raise PlatformError(
+        403,
+        "INVITATION_REQUIRED",
+        "Accounts can only be created by invitation.",
+    )
 
 
 @app.post("/api/v1/auth/login")
 async def auth_login(payload: EmailPasswordRequest):
-    if not settings.supabase_configured:
-        raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Supabase Auth is not configured")
-    async with httpx.AsyncClient(timeout=15) as client:
-        response = await client.post(
-            f"{settings.supabase_url.rstrip('/')}/auth/v1/token?grant_type=password",
-            headers={"apikey": settings.supabase_anon_key, "Content-Type": "application/json"},
-            json={"email": payload.email, "password": payload.password},
-        )
-    if response.status_code >= 400:
-        raise PlatformError(401, "AUTH_INVALID", "Email or password is incorrect")
-    return response.json()
+    raise PlatformError(
+        403,
+        "PORTAL_REQUIRED",
+        "Choose the business or NYNSA administrator sign-in.",
+    )
 
 
 @app.post("/api/v1/auth/recover")
-async def auth_recover(payload: RecoveryRequest):
-    if not settings.supabase_configured:
-        raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Supabase Auth is not configured")
-    async with httpx.AsyncClient(timeout=15) as client:
-        await client.post(
-            f"{settings.supabase_url.rstrip('/')}/auth/v1/recover",
-            headers={"apikey": settings.supabase_anon_key, "Content-Type": "application/json"},
-            json={"email": payload.email},
-        )
+async def auth_recover(payload: RecoveryRequest, request: Request):
+    if not settings.supabase_server_configured:
+        raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Password recovery is not configured.")
+    client_ip = request_ip(request)
+    try:
+        await supabase_auth.recover_password(payload.email.strip().lower(), client_ip)
+    except AuthenticationError as exc:
+        raise PlatformError(503, "RECOVERY_UNAVAILABLE", "Password recovery is unavailable.") from exc
+    await record_auth_event(
+        request,
+        payload.email,
+        client_ip,
+        "SUCCESS",
+        "authentication.password_recovery_requested",
+    )
     return {"message": "If the account exists, password reset instructions will be sent."}
 
 
 @app.post("/api/v1/auth/logout")
 async def auth_logout(
+    request: Request,
     authorization: str = Header(default="", alias="Authorization"),
     user_id: str = Depends(identity_from_header),
 ):
-    if settings.app_env == "development" and authorization.startswith("Bearer "):
+    if settings.app_env == "development":
         return {"status": "signed_out"}
-    if settings.supabase_configured and authorization.startswith("Bearer "):
-        async with httpx.AsyncClient(timeout=10) as client:
-            await client.post(
-                f"{settings.supabase_url.rstrip('/')}/auth/v1/logout",
-                headers={
-                    "apikey": settings.supabase_anon_key,
-                    "Authorization": authorization,
-                },
-            )
+    client_ip = request_ip(request)
+    token = authorization.removeprefix("Bearer ").strip()
+    try:
+        await supabase_auth.sign_out_locally(token, client_ip)
+    except (AuthenticationError, httpx.HTTPError) as exc:
+        raise PlatformError(503, "LOGOUT_UNAVAILABLE", "The session could not be ended.") from exc
+    await record_auth_event(
+        request,
+        user_id,
+        client_ip,
+        "SUCCESS",
+        "authentication.logout",
+        actor_id=user_id,
+    )
     return {"status": "signed_out"}
 
 
 @app.post("/api/v1/auth/refresh")
-async def auth_refresh(payload: RefreshRequest):
-    if not settings.supabase_configured:
-        raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Supabase Auth is not configured")
-    async with httpx.AsyncClient(timeout=15) as client:
-        response = await client.post(
-            f"{settings.supabase_url.rstrip('/')}/auth/v1/token?grant_type=refresh_token",
-            headers={"apikey": settings.supabase_anon_key, "Content-Type": "application/json"},
-            json={"refresh_token": payload.refresh_token},
-        )
-    if response.status_code >= 400:
-        raise PlatformError(401, "AUTH_SESSION_EXPIRED", "The session could not be refreshed")
-    return response.json()
+async def auth_refresh(payload: RefreshRequest, request: Request):
+    if not settings.supabase_server_configured:
+        raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Session refresh is not configured.")
+    client_ip = request_ip(request)
+    subscription_active = True
+    try:
+        session = await supabase_auth.refresh_session(payload.refresh_token, client_ip)
+        claims = await supabase_auth.verify_access_token(session["access_token"], client_ip)
+        repository = platform_repository(f"Bearer {session['access_token']}")
+        user_id = str(claims["sub"])
+        if not await repository.is_active_session(str(claims["session_id"]), user_id):
+            raise AuthenticationError("Please sign in again.")
+
+        profile = await active_account_profile(repository)
+        if not profile or profile.get("disabled"):
+            raise AuthenticationError("Please sign in again.")
+
+        if payload.portal == "administrator":
+            admin = await repository.get_platform_admin(user_id)
+            if (
+                not admin
+                or not admin.get("is_active")
+                or normalized_label(admin.get("position", "")) != normalized_label(payload.position)
+                or claims.get("aal") != "aal2"
+            ):
+                raise AuthenticationError("Please sign in again.")
+        else:
+            memberships = await repository.list_memberships()
+            membership = next(
+                (
+                    item for item in memberships
+                    if (item.get("business") or {}).get("id") == payload.business_id
+                ),
+                None,
+            )
+            role = normalized_label(payload.position)
+            if not membership:
+                raise AuthenticationError("Please sign in again.")
+            business = membership.get("business") or {}
+            subscription_active = await repository.is_business_subscription_active(
+                payload.business_id or ""
+            )
+            valid_role = valid_membership_role(membership, role, payload.branch_id)
+            inactive_owner = role == "owner" and membership.get("role_key") == "owner"
+            if (
+                normalized_label(business.get("status", "")) != "active"
+                or (not subscription_active and not inactive_owner)
+                or (subscription_active and not valid_role)
+                or (role in ("owner", "manager") and claims.get("aal") != "aal2")
+            ):
+                raise AuthenticationError("Please sign in again.")
+    except (AuthenticationError, RecordNotFound, RepositoryError, httpx.HTTPError) as exc:
+        raise PlatformError(401, "AUTH_SESSION_EXPIRED", "Please sign in again.") from exc
+
+    await record_auth_event(
+        request,
+        user_id,
+        client_ip,
+        "SUCCESS",
+        "authentication.session_refreshed",
+        actor_id=user_id,
+        business_id=payload.business_id,
+    )
+    session.update({
+        "portal": payload.portal,
+        "position": payload.position,
+        "business_id": payload.business_id,
+        "branch_id": payload.branch_id if subscription_active else None,
+        "destination": (
+            "/admin/overview"
+            if payload.portal == "administrator"
+            else (
+                "/business/billing"
+                if not subscription_active
+                else {
+                    "owner": "/business/overview",
+                    "manager": "/business/operations",
+                    "staff": "/business/overview",
+                }.get(normalized_label(payload.position), "/business/overview")
+            )
+        ),
+        "must_change_password": bool(profile.get("must_change_password")),
+    })
+    return session
 
 
 @app.post("/api/v1/auth/reset-password")
 async def auth_reset_password(
     payload: PasswordResetRequest,
+    request: Request,
     authorization: str = Header(default="", alias="Authorization"),
     user_id: str = Depends(identity_from_header),
 ):
-    if settings.app_env == "development":
-        raise PlatformError(501, "DEV_PASSWORD_RESET_DISABLED", "Use Supabase Auth in a configured environment")
-    if not settings.supabase_configured:
-        raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Supabase Auth is not configured")
-    async with httpx.AsyncClient(timeout=15) as client:
-        response = await client.put(
-            f"{settings.supabase_url.rstrip('/')}/auth/v1/user",
-            headers={"apikey": settings.supabase_anon_key, "Authorization": authorization, "Content-Type": "application/json"},
-            json={"password": payload.password},
-        )
-    if response.status_code >= 400:
-        raise PlatformError(400, "PASSWORD_RESET_FAILED", "The password could not be updated")
+    if not settings.supabase_server_configured:
+        raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Password update is not configured.")
+    client_ip = request_ip(request)
+    token = authorization.removeprefix("Bearer ").strip()
+    try:
+        claims = await supabase_auth.verify_access_token(token, client_ip)
+        profile = await platform_repository(authorization).get_profile()
+        if claims.get("aal") != "aal2" and not profile.get("must_change_password"):
+            raise PlatformError(403, "MFA_REQUIRED", "Verify with your authenticator first.")
+        await supabase_auth.update_password(token, payload.password, client_ip)
+        await system_repository().complete_password_change(user_id)
+    except PlatformError:
+        raise
+    except (AuthenticationError, RepositoryError, httpx.HTTPError) as exc:
+        raise PlatformError(
+            503, "PASSWORD_UPDATE_FAILED", "The password could not be updated."
+        ) from exc
+    await record_auth_event(
+        request,
+        user_id,
+        client_ip,
+        "SUCCESS",
+        "authentication.password_changed",
+        actor_id=user_id,
+    )
     return {"status": "password_updated"}
 
 
 @app.post("/api/v1/auth/admin/login")
-async def admin_login(payload: AdminLoginRequest):
-    if settings.app_env == "development":
-        user = next(
-            (item for item in store.users.values() if item["email"] == payload.email.lower()),
-            None,
+async def admin_login(payload: AdminLoginRequest, request: Request):
+    if not settings.supabase_server_configured:
+        raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Administrator sign-in is not configured.")
+    client_ip = request_ip(request)
+    email = payload.email.strip().lower()
+    if await check_signin_rate_limit(request, email, client_ip):
+        await record_auth_event(
+            request, email, client_ip, "REFUSED", "authentication.admin_sign_in_rate_limited"
         )
-        if not user:
-            raise PlatformError(401, "AUTH_INVALID", "Sign-in could not be completed")
-        admin = store.platform_admins.get(user["id"])
-        if not admin or not admin["is_active"] or admin["position"] != payload.position:
-            raise PlatformError(403, "ADMIN_AUTHORITY_DENIED", "The account is not assigned to this position")
-        return {
-            "access_token": f"dev-{user['id']}",
-            "destination": admin["destination"],
-            "position": admin["position"],
-        }
-    if not settings.supabase_configured:
-        raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Supabase Auth is not configured")
-    async with httpx.AsyncClient(timeout=15) as client:
-        response = await client.post(
-            f"{settings.supabase_url.rstrip('/')}/auth/v1/token?grant_type=password",
-            headers={"apikey": settings.supabase_anon_key, "Content-Type": "application/json"},
-            json={"email": payload.email, "password": payload.password},
+        raise PlatformError(401, "AUTH_INVALID", "Those details don’t match.")
+
+    try:
+        session = await supabase_auth.sign_in_with_password(email, payload.password, client_ip)
+        claims = await supabase_auth.verify_access_token(session["access_token"], client_ip)
+        subject = str(claims["sub"])
+        repository = platform_repository(f"Bearer {session['access_token']}")
+        profile = await active_account_profile(repository)
+        admin = await repository.get_platform_admin(subject)
+        if (
+            not profile
+            or not admin
+            or not admin.get("is_active")
+            or normalized_label(admin.get("position", "")) != normalized_label(payload.position)
+        ):
+            await sign_out_unreleased_session(session, client_ip)
+            return await reject_login(
+                request, email, client_ip, "authentication.admin_sign_in_failed", actor_id=subject
+            )
+
+        verified_session = await complete_mfa_if_required(
+            session,
+            payload.mfa_code,
+            client_ip,
+            required=True,
         )
-    if response.status_code >= 400:
-        raise PlatformError(401, "AUTH_INVALID", "Incorrect password or account status")
-    session = response.json()
-    subject = await supabase_auth.verify_bearer_token(session["access_token"])
-    admin = store.platform_admins.get(subject)
-    if not admin or not admin["is_active"] or admin["position"] != payload.position:
-        raise PlatformError(403, "ADMIN_AUTHORITY_DENIED", "The account is not assigned to this position")
+        if verified_session is None:
+            await record_auth_event(
+                request,
+                email,
+                client_ip,
+                "REFUSED",
+                "authentication.admin_mfa_required",
+                actor_id=subject,
+            )
+            return {"mfa_required": True}
+
+        verified_repository = platform_repository(
+            f"Bearer {verified_session['access_token']}"
+        )
+        verified_profile = await active_account_profile(verified_repository)
+        verified_admin = await verified_repository.get_platform_admin(subject)
+        if (
+            not verified_profile
+            or not verified_admin
+            or not verified_admin.get("is_active")
+            or normalized_label(verified_admin.get("position", "")) != normalized_label(payload.position)
+        ):
+            await sign_out_unreleased_session(verified_session, client_ip)
+            return await reject_login(
+                request, email, client_ip, "authentication.admin_sign_in_failed", actor_id=subject
+            )
+    except AuthenticationError as exc:
+        await sign_out_unreleased_session(locals().get("session", {}), client_ip)
+        await reject_login(request, email, client_ip, "authentication.admin_sign_in_failed")
+    except (RepositoryError, httpx.HTTPError) as exc:
+        await sign_out_unreleased_session(locals().get("session", {}), client_ip)
+        raise PlatformError(
+            503, "AUTHORIZATION_UNAVAILABLE", "Administrator access could not be verified."
+        ) from exc
+
+    try:
+        await record_auth_event(
+            request,
+            email,
+            client_ip,
+            "SUCCESS",
+            "authentication.admin_sign_in",
+            actor_id=subject,
+            metadata={"position": verified_admin["position"], "mfa": True},
+        )
+    except PlatformError:
+        await sign_out_unreleased_session(verified_session, client_ip)
+        raise
     return {
-        "access_token": session["access_token"],
-        "refresh_token": session.get("refresh_token"),
-        "destination": admin["destination"],
-        "position": admin["position"],
+        "access_token": verified_session["access_token"],
+        "refresh_token": verified_session.get("refresh_token"),
+        "destination": verified_admin.get("destination") or "/admin/overview",
+        "position": verified_admin["position"],
+        "portal": "administrator",
+        "must_change_password": bool(verified_profile.get("must_change_password")),
     }
 
 
 @app.post("/api/v1/auth/business/login")
-async def business_login(payload: BusinessLoginRequest):
-    if settings.app_env == "development":
-        user = next(
-            (item for item in store.users.values() if item["email"] == payload.email.lower()),
-            None,
+async def business_login(payload: BusinessLoginRequest, request: Request):
+    if not settings.supabase_server_configured:
+        raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Business sign-in is not configured.")
+    client_ip = request_ip(request)
+    login_id = " ".join(payload.login_id.strip().split())
+    if await check_signin_rate_limit(request, login_id, client_ip):
+        await record_auth_event(
+            request,
+            login_id,
+            client_ip,
+            "REFUSED",
+            "authentication.business_sign_in_rate_limited",
         )
-        if not user:
-            raise PlatformError(401, "AUTH_INVALID", "Sign-in could not be completed")
-        business = next(
-            (
-                item for item in store.businesses.values()
-                if item.get("public_id") == payload.business_id
-                and item["name"].lower() == payload.business_name.lower()
-            ),
-            None,
+        raise PlatformError(401, "AUTH_INVALID", "Those details don’t match.")
+
+    staff_id = None if "@" in login_id else login_id
+    email = login_id.lower() if staff_id is None else None
+    try:
+        if email is None:
+            email = await system_repository().resolve_staff_email(
+                payload.business_id,
+                login_id,
+            )
+        if not email:
+            return await reject_login(
+                request,
+                login_id,
+                client_ip,
+                "authentication.business_sign_in_failed",
+                business_id=None,
+            )
+
+        email = email.strip().lower()
+        if await check_signin_rate_limit(request, email, client_ip):
+            await record_auth_event(
+                request,
+                email,
+                client_ip,
+                "REFUSED",
+                "authentication.business_sign_in_rate_limited",
+            )
+            raise PlatformError(401, "AUTH_INVALID", "Those details don’t match.")
+
+        session = await supabase_auth.sign_in_with_password(
+            email,
+            payload.password,
+            client_ip,
         )
-        if not business:
-            raise PlatformError(403, "BUSINESS_NOT_VERIFIED", "The business ID and name could not be verified")
-        role_aliases = {
-            "business owner": "owner",
-            "owner": "owner",
-            "business manager": "manager",
-            "manager": "manager",
-            "receptionist": "receptionist",
-            "accountant": "accountant",
-        }
-        expected_role = role_aliases.get(payload.position.lower())
-        if not expected_role:
-            raise PlatformError(403, "POSITION_NOT_VERIFIED", "The submitted position is not recognised")
-        membership = next(
-            (
-                item for item in store.memberships.values()
-                if item["business_id"] == business["id"]
-                and item["user_id"] == user["id"]
-                and item["is_active"]
-                and item["username"].lower() == payload.username.lower()
-                and item["role"] == expected_role
-            ),
-            None,
+        claims = await supabase_auth.verify_access_token(session["access_token"], client_ip)
+        subject = str(claims["sub"])
+        repository = platform_repository(f"Bearer {session['access_token']}")
+        profile = await active_account_profile(repository)
+        memberships = await repository.list_memberships()
+        match = matching_business_membership(
+            memberships,
+            payload.business_id,
+            payload.business_name,
+            payload.position,
+            staff_id,
         )
-        if not membership:
-            raise PlatformError(403, "MEMBERSHIP_NOT_VERIFIED", "The employee assignment could not be verified")
-        role_destinations = {
-            "owner": "/business/overview",
-            "manager": "/business/operations",
-            "receptionist": "/business/pos",
-            "accountant": "/business/finance",
-        }
-        return {
-            "access_token": f"dev-{user['id']}",
-            "business_id": business["id"],
-            "destination": role_destinations[membership["role"]],
-            "role": membership["role"],
-        }
-    raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Persistent business authentication is not configured")
+        if not profile or not match:
+            await sign_out_unreleased_session(session, client_ip)
+            return await reject_login(
+                request,
+                email,
+                client_ip,
+                "authentication.business_sign_in_failed",
+                actor_id=subject,
+            )
+
+        business, membership, branches = match
+        verified_session = await complete_mfa_if_required(
+            session,
+            payload.mfa_code,
+            client_ip,
+            required=payload.position in ("owner", "manager"),
+        )
+        if verified_session is None:
+            await record_auth_event(
+                request,
+                email,
+                client_ip,
+                "REFUSED",
+                "authentication.business_mfa_required",
+                actor_id=subject,
+                business_id=business["id"],
+            )
+            return {"mfa_required": True}
+
+        verified_repository = platform_repository(
+            f"Bearer {verified_session['access_token']}"
+        )
+        verified_profile = await active_account_profile(verified_repository)
+        verified_memberships = await verified_repository.list_memberships()
+        verified_match = matching_business_membership(
+            verified_memberships,
+            payload.business_id,
+            payload.business_name,
+            payload.position,
+            staff_id,
+        )
+        if not verified_profile or not verified_match:
+            await sign_out_unreleased_session(verified_session, client_ip)
+            return await reject_login(
+                request,
+                email,
+                client_ip,
+                "authentication.business_sign_in_failed",
+                actor_id=subject,
+                business_id=business["id"],
+            )
+        business, membership, branches = verified_match
+        subscription_active = await verified_repository.is_business_subscription_active(
+            business["id"]
+        )
+        if not subscription_active and payload.position != "owner":
+            await sign_out_unreleased_session(verified_session, client_ip)
+            return await reject_login(
+                request,
+                email,
+                client_ip,
+                "authentication.business_sign_in_failed",
+                actor_id=subject,
+                business_id=business["id"],
+            )
+    except PlatformError:
+        raise
+    except AuthenticationError:
+        await sign_out_unreleased_session(locals().get("session", {}), client_ip)
+        await reject_login(
+            request,
+            email or login_id,
+            client_ip,
+            "authentication.business_sign_in_failed",
+        )
+    except (RepositoryError, httpx.HTTPError) as exc:
+        await sign_out_unreleased_session(locals().get("session", {}), client_ip)
+        raise PlatformError(
+            503, "AUTHORIZATION_UNAVAILABLE", "Business access could not be verified."
+        ) from exc
+
+    branch_id = branches[0]["id"] if subscription_active and len(branches) == 1 else None
+    destination = (
+        "/business/overview"
+        if subscription_active
+        else "/business/billing"
+    )
+    try:
+        await record_auth_event(
+            request,
+            email,
+            client_ip,
+            "SUCCESS",
+            "authentication.business_sign_in",
+            actor_id=subject,
+            business_id=business["id"],
+            branch_id=branch_id,
+            metadata={"role": payload.position, "mfa": payload.position in ("owner", "manager")},
+        )
+    except PlatformError:
+        await sign_out_unreleased_session(verified_session, client_ip)
+        raise
+    return {
+        "access_token": verified_session["access_token"],
+        "refresh_token": verified_session.get("refresh_token"),
+        "business_id": business["id"],
+        "branch_id": branch_id,
+        "destination": destination,
+        "role": payload.position,
+        "position": payload.position,
+        "portal": "business",
+        "must_change_password": bool(verified_profile.get("must_change_password")),
+    }
 
 
 @app.post("/api/v1/users/register", status_code=201)
 def register(payload: RegisterRequest):
+    if settings.app_env != "development":
+        raise PlatformError(
+            403,
+            "INVITATION_REQUIRED",
+            "Accounts can only be created through the approved invitation workflow.",
+        )
     try:
         user = store.create_user(payload.email, payload.display_name)
         if settings.app_env == "development":
@@ -432,14 +1047,25 @@ async def workspaces(
     if settings.app_env == "production":
         repo = platform_repository(authorization)
         memberships = await repo.list_memberships()
+        workspaces = []
+        for membership in memberships:
+            business = membership.get("business") or {}
+            if membership.get("role_key") == "owner":
+                branches = [
+                    branch for branch in business.get("branches", [])
+                    if normalized_label(branch.get("status", "")) == "active"
+                ]
+            else:
+                branches = [
+                    assignment["branch"]
+                    for assignment in membership.get("branch_assignments", [])
+                    if normalized_label(assignment.get("status", "")) == "active"
+                    and normalized_label((assignment.get("branch") or {}).get("status", "")) == "active"
+                ]
+            membership_view = {**membership, "branches": branches}
+            workspaces.append({"business": business, "membership": membership_view})
         return {
-            "workspaces": [
-                {
-                    "business": membership.get("business"),
-                    "membership": membership,
-                }
-                for membership in memberships
-            ]
+            "workspaces": workspaces
         }
     memberships = store.memberships_for(user_id)
     return {
@@ -476,6 +1102,7 @@ async def account(
 
 async def resolve_business_context(
     x_business_id: str = Header(default="", alias="X-Business-ID"),
+    x_branch_id: str = Header(default="", alias="X-Branch-ID"),
     authorization: str = Header(default="", alias="Authorization"),
     user_id: str = Depends(identity_from_header),
 ) -> dict:
@@ -487,9 +1114,67 @@ async def resolve_business_context(
         memberships = await repo.list_memberships()
         for membership in memberships:
             if membership.get("business_id") == x_business_id:
-                return membership
+                role = "owner" if membership.get("role_key") == "owner" else ""
+                if role != "owner":
+                    assignment = next(
+                        (
+                            item for item in membership.get("branch_assignments", [])
+                            if item.get("branch_id") == x_branch_id
+                            and normalized_label(item.get("status", "")) == "active"
+                        ),
+                        None,
+                    )
+                    if not assignment:
+                        raise PlatformError(
+                            403, "TENANT_ACCESS_DENIED", "No authorised membership for this branch"
+                        )
+                    role = assignment.get("role_key", "")
+                if not valid_membership_role(
+                    membership,
+                    role,
+                    x_branch_id or None,
+                ):
+                    raise PlatformError(
+                        403, "TENANT_ACCESS_DENIED", "No authorised membership for this branch"
+                    )
+                return {**membership, "role": role, "branch_id": x_branch_id or None}
         raise PlatformError(403, "TENANT_ACCESS_DENIED", "No authorised membership for this business")
     return authorisation.membership(user_id, x_business_id)
+
+
+@app.get("/api/v1/business/{business_id}/billing")
+async def business_billing(
+    business_id: str,
+    authorization: str = Header(default="", alias="Authorization"),
+    x_business_id: str = Header(default="", alias="X-Business-ID"),
+    user_id: str = Depends(identity_from_header),
+):
+    if business_id != x_business_id:
+        raise PlatformError(404, "BUSINESS_NOT_FOUND", "Business not found.")
+    if settings.app_env != "production":
+        raise PlatformError(501, "BILLING_NOT_CONNECTED", "Persistent billing is not configured.")
+    repository = platform_repository(authorization)
+    try:
+        membership = next(
+            (
+                item for item in await repository.list_memberships()
+                if item.get("business_id") == business_id
+            ),
+            None,
+        )
+        if not membership or membership.get("role_key") != "owner":
+            raise PlatformError(403, "BILLING_ACCESS_DENIED", "Only the business owner can view billing.")
+        subscription = await repository.get_business_subscription(business_id)
+        invoices = await repository.list_invoices(business_id)
+    except PlatformError:
+        raise
+    except (RepositoryError, httpx.HTTPError) as exc:
+        raise PlatformError(503, "BILLING_UNAVAILABLE", "Billing information is unavailable.") from exc
+    return {
+        "business_id": business_id,
+        "subscription": subscription,
+        "invoices": invoices,
+    }
 
 
 @app.get("/api/v1/business/{business_id}/invitations")
@@ -738,19 +1423,11 @@ async def grant_entitlement(
         raise PlatformError(403, "PERMISSION_DENIED", "Only a business owner can grant entitlements")
     business_id = membership["business_id"]
     if settings.app_env == "production":
-        repo = platform_repository(authorization)
-        try:
-            await repo.grant_entitlement(business_id, product_key)
-        except Exception as exc:
-            raise PlatformError(409, "ENTITLEMENT_GRANT_FAILED", "Entitlement could not be granted") from exc
-        records = await repo.list_entitlements(business_id)
-        return {
-            "business_id": business_id,
-            "entitlements": sorted(
-                record["product"]["key"] for record in records
-                if record.get("product")
-            ),
-        }
+        raise PlatformError(
+            501,
+            "BILLING_NOT_CONNECTED",
+            "Product access changes are unavailable until billing is connected.",
+        )
     store.entitlements.setdefault(business_id, set()).add(product_key)
     actor_id = membership["user_id"]
     store.audit_event(actor_id, "entitlement.granted", product_key)

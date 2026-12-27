@@ -11,8 +11,10 @@ services:
       - key: APP_ENV
         value: production
       - key: SUPABASE_URL
-        value: https://wnateoibgzgrvmwzkpph.supabase.co
+        value: https://nxzubwvjwetlbhzrdkbo.supabase.co
       - key: SUPABASE_ANON_KEY
         sync: false
+      - key: SUPABASE_SECRET_KEY
+        sync: false
       - key: CORS_ORIGINS
-        value: https://nynsa-tech.vercel.app
+        value: https://nynsa-tech-platform.vercel.app

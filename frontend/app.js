@@ -2,16 +2,41 @@ const state = {
   accessToken: sessionStorage.getItem("nynsa-access-token"),
   refreshToken: sessionStorage.getItem("nynsa-refresh-token"),
   developmentToken: sessionStorage.getItem("nynsa-development-token"),
+  businessId: sessionStorage.getItem("nynsa-business-id"),
+  branchId: sessionStorage.getItem("nynsa-branch-id"),
+  portal: sessionStorage.getItem("nynsa-portal") || "business",
+  position: sessionStorage.getItem("nynsa-position") || "",
+  destination: sessionStorage.getItem("nynsa-destination") || "/business/overview",
+  mustChangePassword: sessionStorage.getItem("nynsa-must-change-password") === "true",
+  returnState: "business-login",
 };
 
 const $ = (selector) => document.querySelector(selector);
 const toast = $("#toast");
+const IDLE_TIMEOUT = 15 * 60 * 1000;
+let idleTimer;
 
 function showToast(message, isError = false) {
   toast.textContent = message;
   toast.classList.toggle("error", isError);
   toast.classList.add("visible");
   window.setTimeout(() => toast.classList.remove("visible"), 4000);
+}
+
+function showAuthMessage(message) {
+  const element = $("#auth-message");
+  element.textContent = message;
+  element.hidden = !message;
+}
+
+function updateBusinessUidRequirement() {
+  const uidField = $("#business-uid-field");
+  const uidInput = uidField.querySelector("input");
+  const requiresUid = ["owner", "manager"].includes($("#business-role").value);
+  uidField.hidden = !requiresUid;
+  uidInput.required = requiresUid;
+  uidInput.disabled = !requiresUid;
+  if (!requiresUid) uidInput.value = "";
 }
 
 function openDialog(id) {
@@ -21,9 +46,13 @@ function openDialog(id) {
 
 async function api(path, options = {}) {
   const headers = new Headers(options.headers || {});
-  headers.set("Content-Type", "application/json");
+  if (options.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
   if (state.accessToken) headers.set("Authorization", `Bearer ${state.accessToken}`);
   else if (state.developmentToken) headers.set("Authorization", `Bearer ${state.developmentToken}`);
+  if (state.businessId) headers.set("X-Business-ID", state.businessId);
+  if (state.branchId) headers.set("X-Branch-ID", state.branchId);
 
   let response = await fetch(path, {...options, headers});
 
@@ -31,20 +60,45 @@ async function api(path, options = {}) {
     const refresh = await fetch("/api/v1/auth/refresh", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({refresh_token: state.refreshToken}),
+      body: JSON.stringify({
+        refresh_token: state.refreshToken,
+        portal: state.portal,
+        position: state.position,
+        business_id: state.businessId,
+        branch_id: state.branchId,
+      }),
     });
     if (refresh.ok) {
       const session = await refresh.json();
       state.accessToken = session.access_token;
       state.refreshToken = session.refresh_token || state.refreshToken;
+      if (session.business_id !== undefined) state.businessId = session.business_id;
+      if (session.branch_id !== undefined) state.branchId = session.branch_id;
+      if (session.portal) state.portal = session.portal;
+      if (session.position) state.position = session.position;
+      if (session.destination) state.destination = session.destination;
+      if (session.must_change_password !== undefined) {
+        state.mustChangePassword = Boolean(session.must_change_password);
+      }
       sessionStorage.setItem("nynsa-access-token", state.accessToken);
       sessionStorage.setItem("nynsa-refresh-token", state.refreshToken);
+      sessionStorage.setItem("nynsa-destination", state.destination);
+      if (state.mustChangePassword) sessionStorage.setItem("nynsa-must-change-password", "true");
+      else sessionStorage.removeItem("nynsa-must-change-password");
+      if (state.businessId) sessionStorage.setItem("nynsa-business-id", state.businessId);
+      else sessionStorage.removeItem("nynsa-business-id");
+      if (state.branchId) sessionStorage.setItem("nynsa-branch-id", state.branchId);
+      else sessionStorage.removeItem("nynsa-branch-id");
       headers.set("Authorization", `Bearer ${state.accessToken}`);
+      if (state.businessId) headers.set("X-Business-ID", state.businessId);
+      else headers.delete("X-Business-ID");
+      if (state.branchId) headers.set("X-Branch-ID", state.branchId);
+      else headers.delete("X-Branch-ID");
       response = await fetch(path, {...options, headers});
     }
   }
 
-  const body = await response.json().catch(() => ({}));
+  const body = await response.json();
   if (!response.ok) {
     throw new Error(body.error?.message || `Request failed (${response.status})`);
   }
@@ -52,55 +106,50 @@ async function api(path, options = {}) {
 }
 
 const AUTH_STATES = {
-  PORTAL_SELECTION: "portal-selection",
   ADMINISTRATOR_LOGIN: "administrator-login",
   BUSINESS_LOGIN: "business-login",
   FORGOT_PASSWORD: "forgot-password",
-  MFA_VERIFICATION: "mfa-verification",
+  PASSWORD_CHANGE: "password-change",
 };
 
-let authState = AUTH_STATES.PORTAL_SELECTION;
+let authState = AUTH_STATES.BUSINESS_LOGIN;
 
 function setAuthState(nextState) {
   authState = nextState;
-  const selector = $("#portal-selector");
   const administratorForm = $("#administrator-form");
   const businessForm = $("#business-form");
   const forgotForm = $("#forgot-password-form");
-  const mfaForm = $("#mfa-verification-form");
+  const passwordChangeForm = $("#password-change-form");
   const authLinks = $("#auth-links");
+  const administratorLink = $("#administrator-link");
 
-  selector.hidden = nextState !== AUTH_STATES.PORTAL_SELECTION;
   administratorForm.hidden = nextState !== AUTH_STATES.ADMINISTRATOR_LOGIN;
   businessForm.hidden = nextState !== AUTH_STATES.BUSINESS_LOGIN;
   forgotForm.hidden = nextState !== AUTH_STATES.FORGOT_PASSWORD;
-  mfaForm.hidden = nextState !== AUTH_STATES.MFA_VERIFICATION;
-  authLinks.hidden = nextState !== AUTH_STATES.PORTAL_SELECTION;
-
-  if (nextState === AUTH_STATES.PORTAL_SELECTION) {
-    administratorForm.reset();
-    businessForm.reset();
-    $("#choose-administrator").classList.remove("active");
-    $("#choose-business").classList.remove("active");
-    $("#choose-administrator").setAttribute("aria-checked", "false");
-    $("#choose-business").setAttribute("aria-checked", "false");
-    $("#auth-eyebrow").textContent = "Secure portal";
-    $("#auth-heading").textContent = "Welcome back.";
-    $("#auth-description").textContent = "Select your portal to continue to NYNSA TECH.";
+  passwordChangeForm.hidden = nextState !== AUTH_STATES.PASSWORD_CHANGE;
+  authLinks.hidden = nextState === AUTH_STATES.PASSWORD_CHANGE;
+  administratorLink.hidden = nextState !== AUTH_STATES.BUSINESS_LOGIN;
+  if (nextState !== AUTH_STATES.BUSINESS_LOGIN && nextState !== AUTH_STATES.ADMINISTRATOR_LOGIN) {
+    document.querySelectorAll(".mfa-field").forEach((field) => {
+      field.hidden = true;
+      field.querySelector("input").required = false;
+      field.querySelector("input").value = "";
+    });
   }
+  showAuthMessage("");
 
   if (nextState === AUTH_STATES.ADMINISTRATOR_LOGIN) {
     businessForm.reset();
-    $("#auth-eyebrow").textContent = "Administrator";
+    updateBusinessUidRequirement();
+    $("#auth-eyebrow").textContent = "Administrator access";
     $("#auth-heading").textContent = "Administrator sign in";
     $("#auth-description").textContent = "Access your NYNSA TECH administration workspace.";
   }
 
   if (nextState === AUTH_STATES.BUSINESS_LOGIN) {
-    administratorForm.reset();
-    $("#auth-eyebrow").textContent = "Business";
-    $("#auth-heading").textContent = "Business sign in";
-    $("#auth-description").textContent = "Sign in to your registered business workspace.";
+    $("#auth-eyebrow").textContent = "Business access";
+    $("#auth-heading").textContent = "Sign in to your business.";
+    $("#auth-description").textContent = "Owners and managers enter their Business UID. Staff can sign in with their business name and Staff ID or email.";
   }
 
   if (nextState === AUTH_STATES.FORGOT_PASSWORD) {
@@ -109,25 +158,33 @@ function setAuthState(nextState) {
     $("#auth-description").textContent = "Enter your email to receive secure reset instructions.";
   }
 
-  if (nextState === AUTH_STATES.MFA_VERIFICATION) {
-    $("#auth-eyebrow").textContent = "MFA verification";
-    $("#auth-heading").textContent = "Verify your identity";
-    $("#auth-description").textContent = "Enter the verification code from your authenticator.";
+  if (nextState === AUTH_STATES.PASSWORD_CHANGE) {
+    $("#auth-eyebrow").textContent = "Secure your account";
+    $("#auth-heading").textContent = "Change your temporary password";
+    $("#auth-description").textContent = "Choose a new password before continuing to your workspace.";
   }
 }
 
-$("#choose-administrator").addEventListener("click", () => setAuthState(AUTH_STATES.ADMINISTRATOR_LOGIN));
-$("#choose-business").addEventListener("click", () => setAuthState(AUTH_STATES.BUSINESS_LOGIN));
+$("#administrator-link").addEventListener("click", () => setAuthState(AUTH_STATES.ADMINISTRATOR_LOGIN));
+$("#back-to-business").addEventListener("click", () => setAuthState(AUTH_STATES.BUSINESS_LOGIN));
+$("#business-role").addEventListener("change", updateBusinessUidRequirement);
+updateBusinessUidRequirement();
 
-function showWorkspace(destination = "/business/overview") {
+async function showWorkspace(destination = "/business/overview") {
   $("#auth-layout").hidden = true;
   $("#workspace-layout").hidden = false;
-  const view = destination.includes("/admin/")
-    ? "overview"
-    : destination.endsWith("/finance")
-      ? "overview"
-      : "overview";
-  renderWorkspaceView(view);
+  $("#workspace-status").textContent = destination.includes("/admin/")
+    ? "NYNSA administrator"
+    : "Business workspace";
+  if (state.portal === "administrator") {
+    $("#business-selector").hidden = true;
+    $("#branch-selector").hidden = true;
+  } else {
+    await loadWorkspaceSelectors();
+  }
+  const billingButton = document.querySelector('[data-view="billing"]');
+  billingButton.hidden = state.portal !== "business" || state.position !== "owner";
+  await renderWorkspaceView(destination.includes("/billing") ? "billing" : "overview");
 }
 
 async function renderWorkspaceView(view) {
@@ -139,49 +196,73 @@ async function renderWorkspaceView(view) {
     overview: "Overview",
     workspaces: "Workspaces",
     products: "Products",
+    billing: "Billing",
     notifications: "Notifications",
     account: "Account",
   };
   $("#workspace-title").textContent = titles[view];
   const content = $("#workspace-content");
+  if (state.portal === "administrator") {
+    content.innerHTML = `<section class="panel"><h2>${escapeHtml(state.position || "Administrator")}</h2><p>The administrator workspace is not available yet.</p></section>`;
+    return;
+  }
   content.innerHTML = '<div class="panel"><p>Loading…</p></div>';
 
   try {
-    if (view === "overview") {
-      content.innerHTML = `
-        <section class="panel">
-          <h2>Access established</h2>
-          <p>Your authenticated session is active. Product operations and tenant-sensitive actions are loaded only through authorised API routes.</p>
-        </section>
-        <section class="panel">
-          <h2>Next workspace action</h2>
-          <p>Open Workspaces to verify your memberships or Products to inspect available entitlements.</p>
-        </section>
-      `;
-    }
-
-    if (view === "workspaces") {
+    if (view === "overview" || view === "workspaces") {
       const data = await api("/api/v1/workspaces");
-      if (!data.workspaces?.length) {
-        content.innerHTML = '<div class="panel"><h2>No authorised workspaces</h2><p>This account has no active business membership.</p></div>';
+      const workspaces = data.workspaces || [];
+      if (!workspaces.length) {
+        content.innerHTML = '<section class="panel"><h2>No business workspaces</h2><p>This account has no active business memberships.</p></section>';
       } else {
-        content.innerHTML = data.workspaces.map(({business, membership}) => `
-          <section class="panel">
-            <h2>${escapeHtml(business?.name || business?.display_name || "Business")}</h2>
-            <p>${escapeHtml(membership.role || membership.role_key || "Member")} · ${membership.is_active === false ? "Inactive" : "Active"}</p>
-          </section>
-        `).join("");
+        content.innerHTML = workspaces.map(({business, membership}) => {
+          const name = business?.display_name || business?.name || "Business";
+          const role = membership.role_key || membership.role || "Member";
+          const uid = business?.business_uid || business?.public_id || "";
+          const branches = membership.branches || [];
+          return `<section class="panel">
+            <h2>${escapeHtml(name)}</h2>
+            <p>Role: ${escapeHtml(role)}</p>
+            ${uid ? `<p>Business UID: ${escapeHtml(uid)}</p>` : ""}
+            ${branches.length ? `<p>Assigned branches: ${branches.map((branch) => escapeHtml(branch.name)).join(", ")}</p>` : ""}
+          </section>`;
+        }).join("");
       }
     }
 
     if (view === "products") {
       const data = await api("/api/v1/products");
-      content.innerHTML = data.products.map((product) => `
+      content.innerHTML = data.products?.length
+        ? data.products.map((product) => `
+          <section class="panel">
+            <h2>${escapeHtml(product.name)}</h2>
+            <p>${escapeHtml(product.availability.replaceAll("_", " "))}</p>
+          </section>
+        `).join("")
+        : '<section class="panel"><h2>No products</h2><p>No products are available for this account.</p></section>';
+    }
+
+    if (view === "billing") {
+      if (state.position !== "owner") {
+        throw new Error("Only the business owner can view billing.");
+      }
+      const data = await api(`/api/v1/business/${encodeURIComponent(state.businessId)}/billing`);
+      const subscription = data.subscription;
+      const invoices = data.invoices || [];
+      content.innerHTML = `
         <section class="panel">
-          <h2>${escapeHtml(product.name)}</h2>
-          <p>${escapeHtml(product.availability.replace("_", " "))}${product.availability === "AVAILABLE" ? "" : " — no live operations are advertised."}</p>
+          <h2>Subscription</h2>
+          <p>Status: ${escapeHtml(subscription?.state || "Not configured")}</p>
+          ${subscription?.plan?.name ? `<p>Plan: ${escapeHtml(subscription.plan.name)}</p>` : ""}
+          ${subscription?.current_period_end ? `<p>Current period ends: ${escapeHtml(subscription.current_period_end)}</p>` : ""}
         </section>
-      `).join("");
+        <section class="panel">
+          <h2>Invoices</h2>
+          ${invoices.length
+            ? invoices.map((invoice) => `<p>${escapeHtml(invoice.invoice_number)} · ${escapeHtml(invoice.status)} · ${escapeHtml(invoice.currency)} ${escapeHtml(invoice.amount)}</p>`).join("")
+            : "<p>No invoices are available.</p>"}
+        </section>
+      `;
     }
 
     if (view === "notifications") {
@@ -206,6 +287,82 @@ async function renderWorkspaceView(view) {
   }
 }
 
+async function loadWorkspaceSelectors() {
+  const businessSelect = $("#business-selector");
+  const branchSelect = $("#branch-selector");
+  const data = await api("/api/v1/workspaces");
+  const workspaces = data.workspaces || [];
+  businessSelect.replaceChildren();
+  branchSelect.replaceChildren();
+
+  for (const workspace of workspaces) {
+    const business = workspace.business || {};
+    const membership = workspace.membership || {};
+    const option = document.createElement("option");
+    option.value = business.id || membership.business_id;
+    option.textContent = business.display_name || business.name || "Business";
+    businessSelect.append(option);
+  }
+  businessSelect.hidden = workspaces.length < 2;
+
+  const selected = workspaces.find(({business, membership}) =>
+    (business?.id || membership?.business_id) === state.businessId
+  ) || workspaces[0];
+  if (!selected) {
+    branchSelect.hidden = true;
+    return;
+  }
+
+  state.businessId = selected.business?.id || selected.membership?.business_id || null;
+  businessSelect.value = state.businessId;
+  const branches = selected.membership?.branches || [];
+  if (!branches.length) {
+    branchSelect.hidden = true;
+    state.branchId = null;
+    return;
+  }
+
+  const membershipRole = selected.membership?.role_key || selected.membership?.role;
+  if (membershipRole === "owner") {
+    const allBranches = document.createElement("option");
+    allBranches.value = "";
+    allBranches.textContent = "All branches";
+    branchSelect.append(allBranches);
+  }
+  for (const branch of branches) {
+    const option = document.createElement("option");
+    option.value = branch.id;
+    option.textContent = branch.name;
+    branchSelect.append(option);
+  }
+  branchSelect.hidden = branches.length < 2 && membershipRole !== "owner";
+  if (state.branchId && branches.some((branch) => branch.id === state.branchId)) {
+    branchSelect.value = state.branchId;
+  } else if (membershipRole !== "owner" && branches.length) {
+    state.branchId = branches[0].id;
+    branchSelect.value = state.branchId;
+  } else {
+    state.branchId = null;
+  }
+  if (state.businessId) sessionStorage.setItem("nynsa-business-id", state.businessId);
+  if (state.branchId) sessionStorage.setItem("nynsa-branch-id", state.branchId);
+  else sessionStorage.removeItem("nynsa-branch-id");
+}
+
+async function changeWorkspace() {
+  state.businessId = $("#business-selector").value || null;
+  state.branchId = null;
+  clearBusinessCache();
+  $("#workspace-content").replaceChildren();
+  await loadWorkspaceSelectors();
+  sessionStorage.setItem("nynsa-business-id", state.businessId || "");
+  await renderWorkspaceView("overview");
+}
+
+function clearBusinessCache() {
+  state.businessData = null;
+}
+
 function escapeHtml(value) {
   const element = document.createElement("span");
   element.textContent = String(value ?? "");
@@ -216,80 +373,187 @@ document.querySelectorAll(".nav-button").forEach((button) => {
   button.addEventListener("click", () => renderWorkspaceView(button.dataset.view));
 });
 
-$("#workspace-signout").addEventListener("click", async () => {
+async function signOut(reason = "Signed out") {
+  let signOutFailed = false;
   try {
-    await api("/api/v1/auth/logout", {method: "POST"});
-  } catch (error) {
-    // Local session state is cleared regardless of provider logout availability.
+    if (state.accessToken || state.developmentToken) {
+      await api("/api/v1/auth/logout", {method: "POST"});
+    }
+  } catch {
+    signOutFailed = true;
   }
   state.accessToken = null;
   state.refreshToken = null;
   state.developmentToken = null;
-  sessionStorage.clear();
+  state.businessId = null;
+  state.branchId = null;
+  state.portal = "business";
+  state.position = "";
+  state.destination = "/business/overview";
+  state.mustChangePassword = false;
+  window.clearTimeout(idleTimer);
+  clearBusinessCache();
   $("#workspace-layout").hidden = true;
   $("#auth-layout").hidden = false;
-  showToast("Signed out");
-  setAuthState(AUTH_STATES.PORTAL_SELECTION);
-});
+  for (const key of ["nynsa-access-token", "nynsa-refresh-token", "nynsa-development-token",
+    "nynsa-business-id", "nynsa-branch-id", "nynsa-portal", "nynsa-position", "nynsa-destination"]) {
+    sessionStorage.removeItem(key);
+  }
+  sessionStorage.removeItem("nynsa-must-change-password");
+  setAuthState(AUTH_STATES.BUSINESS_LOGIN);
+  showToast(signOutFailed ? `${reason} Local data was cleared, but the server could not confirm sign-out.` : reason, signOutFailed);
+}
 
-$("#administrator-form").addEventListener("submit", async (event) => {
+$("#workspace-signout").addEventListener("click", () => signOut());
+
+function scheduleIdleSignOut() {
+  window.clearTimeout(idleTimer);
+  if (!state.accessToken && !state.developmentToken) return;
+  idleTimer = window.setTimeout(
+    () => signOut("Signed out after 15 minutes of inactivity"),
+    IDLE_TIMEOUT
+  );
+}
+
+for (const eventName of ["pointerdown", "keydown", "input", "click"]) {
+  document.addEventListener(eventName, scheduleIdleSignOut, {passive: true});
+}
+
+async function handleSignIn(event, endpoint, buttonLabel) {
   event.preventDefault();
-  const submit = event.currentTarget.querySelector('[type="submit"]');
+  const form = event.currentTarget;
+  const submit = form.querySelector('[type="submit"]');
   submit.disabled = true;
-  submit.textContent = "Verifying…";
-  const payload = Object.fromEntries(new FormData(event.currentTarget));
+  submit.textContent = "Verifying access…";
+  showAuthMessage("");
+
   try {
-    const response = await fetch("/api/v1/auth/admin/login", {
+    const formPayload = Object.fromEntries(new FormData(form));
+    if (!formPayload.mfa_code) delete formPayload.mfa_code;
+    const response = await fetch(endpoint, {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify(payload),
+      body: JSON.stringify(formPayload),
     });
     const body = await response.json();
-    if (!response.ok) throw new Error(body.error?.message || "Sign-in failed");
-    state.accessToken = body.access_token;
-    state.refreshToken = body.refresh_token || null;
-    sessionStorage.setItem("nynsa-access-token", body.access_token);
-    if (state.refreshToken) sessionStorage.setItem("nynsa-refresh-token", state.refreshToken);
-    showToast(`Verified ${body.position}`);
-    showWorkspace(body.destination);
+    if (!response.ok) {
+      throw new Error(body.error?.message || "Those details don’t match");
+    }
+    if (body.mfa_required) {
+      const mfaField = form.querySelector(".mfa-field");
+      mfaField.hidden = false;
+      mfaField.querySelector("input").required = true;
+      showAuthMessage("Enter the current code from your authenticator app, then continue.");
+      return;
+    }
+    await establishSession(body);
   } catch (error) {
-    showToast(error.message, true);
+    showAuthMessage(error.message);
   } finally {
     submit.disabled = false;
-    submit.textContent = "Sign in to Administrator Portal";
+    submit.textContent = buttonLabel;
   }
-});
+}
 
-$("#business-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const submit = event.currentTarget.querySelector('[type="submit"]');
-  submit.disabled = true;
-  submit.textContent = "Verifying…";
-  const payload = Object.fromEntries(new FormData(event.currentTarget));
+async function establishSession(session) {
+  if (!session.access_token) {
+    throw new Error("The server did not return a verified session.");
+  }
+  state.accessToken = session.access_token;
+  state.refreshToken = session.refresh_token || null;
+  state.businessId = session.business_id || null;
+  state.branchId = session.branch_id || null;
+  state.portal = session.portal || "business";
+  state.position = session.position || session.role || "";
+  state.destination = session.destination || "/business/overview";
+  state.mustChangePassword = Boolean(session.must_change_password);
+  state.developmentToken = null;
+  sessionStorage.setItem("nynsa-access-token", state.accessToken);
+  if (state.refreshToken) {
+    sessionStorage.setItem("nynsa-refresh-token", state.refreshToken);
+  }
+  if (state.businessId) sessionStorage.setItem("nynsa-business-id", state.businessId);
+  if (state.branchId) sessionStorage.setItem("nynsa-branch-id", state.branchId);
+  sessionStorage.setItem("nynsa-portal", state.portal);
+  sessionStorage.setItem("nynsa-position", state.position);
+  sessionStorage.setItem("nynsa-destination", state.destination);
+  if (state.mustChangePassword) {
+    sessionStorage.setItem("nynsa-must-change-password", "true");
+  } else {
+    sessionStorage.removeItem("nynsa-must-change-password");
+  }
+
+  if (session.must_change_password) {
+    setAuthState(AUTH_STATES.PASSWORD_CHANGE);
+    return;
+  }
   try {
-    const response = await fetch("/api/v1/auth/business/login", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify(payload),
-    });
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.error?.message || "Sign-in failed");
-    state.accessToken = body.access_token;
-    state.refreshToken = body.refresh_token || null;
-    sessionStorage.setItem("nynsa-access-token", body.access_token);
-    if (state.refreshToken) sessionStorage.setItem("nynsa-refresh-token", state.refreshToken);
-    showToast(`Verified ${body.role}`);
-    showWorkspace(body.destination);
+    await api("/api/v1/me");
+    scheduleIdleSignOut();
+    await showWorkspace(session.destination);
   } catch (error) {
-    showToast(error.message, true);
-  } finally {
-    submit.disabled = false;
-    submit.textContent = "Sign in to Business Portal";
+    state.accessToken = null;
+    state.refreshToken = null;
+    state.businessId = null;
+    state.branchId = null;
+    sessionStorage.clear();
+    throw error;
   }
+}
+
+$("#administrator-form").addEventListener("submit", (event) =>
+  handleSignIn(event, "/api/v1/auth/admin/login", "Sign in as administrator")
+);
+
+$("#business-form").addEventListener("submit", (event) =>
+  handleSignIn(event, "/api/v1/auth/business/login", "Continue to business")
+);
+
+$("#admin-recovery").addEventListener("click", () => {
+  state.returnState = AUTH_STATES.ADMINISTRATOR_LOGIN;
+  setAuthState(AUTH_STATES.FORGOT_PASSWORD);
 });
 
-$("#admin-recovery").addEventListener("click", () => setAuthState(AUTH_STATES.FORGOT_PASSWORD));
-$("#business-recovery").addEventListener("click", () => setAuthState(AUTH_STATES.FORGOT_PASSWORD));
+$("#password-change-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = form.querySelector('[type="submit"]');
+  const values = Object.fromEntries(new FormData(form));
+  if (values.password !== values.confirm_password) {
+    showAuthMessage("The new passwords do not match.");
+    return;
+  }
+  submit.disabled = true;
+  submit.textContent = "Saving password…";
+  showAuthMessage("");
+  try {
+    await api("/api/v1/auth/reset-password", {
+      method: "POST",
+      body: JSON.stringify({password: values.password}),
+    });
+    form.reset();
+    const session = {
+      access_token: state.accessToken,
+      refresh_token: state.refreshToken,
+      business_id: state.businessId,
+      branch_id: state.branchId,
+      portal: state.portal,
+      position: state.position,
+      destination: state.destination,
+    };
+    await establishSession(session);
+    showToast("Password updated.");
+  } catch (error) {
+    showAuthMessage(error.message);
+  } finally {
+    submit.disabled = false;
+    submit.textContent = "Save new password";
+  }
+});
+$("#business-recovery").addEventListener("click", () => {
+  state.returnState = AUTH_STATES.BUSINESS_LOGIN;
+  setAuthState(AUTH_STATES.FORGOT_PASSWORD);
+});
 
 $("#forgot-password-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -331,10 +595,29 @@ document.querySelectorAll("[data-close-dialog]").forEach((button) => {
 });
 
 document.querySelectorAll("[data-back-selection]").forEach((button) => {
-  button.addEventListener("click", () => setAuthState(AUTH_STATES.PORTAL_SELECTION));
+  button.addEventListener("click", () => setAuthState(state.returnState));
 });
 
-$("#forgot-back").addEventListener("click", () => setAuthState(AUTH_STATES.PORTAL_SELECTION));
+$("#forgot-back").addEventListener("click", () => setAuthState(state.returnState));
+
+document.querySelectorAll("[data-back-signin]").forEach((button) => {
+  button.addEventListener("click", () => {
+    setAuthState(state.returnState);
+  });
+});
+
+$("#business-selector").addEventListener("change", () => {
+  changeWorkspace().catch((error) => showToast(error.message, true));
+});
+
+$("#branch-selector").addEventListener("change", () => {
+  state.branchId = $("#branch-selector").value || null;
+  if (state.branchId) sessionStorage.setItem("nynsa-branch-id", state.branchId);
+  else sessionStorage.removeItem("nynsa-branch-id");
+  clearBusinessCache();
+  $("#workspace-content").replaceChildren();
+  renderWorkspaceView("overview");
+});
 
 document.querySelectorAll(".password-toggle").forEach((button) => {
   button.addEventListener("click", () => {
@@ -348,20 +631,17 @@ document.querySelectorAll(".password-toggle").forEach((button) => {
   });
 });
 
-$("#mfa-verification-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  showToast("MFA verification requires a configured Supabase challenge", true);
-});
-
-setAuthState(AUTH_STATES.PORTAL_SELECTION);
+setAuthState(AUTH_STATES.BUSINESS_LOGIN);
 
 if (state.accessToken || state.developmentToken) {
-  api("/api/v1/me")
-    .then(() => showWorkspace("/business/overview"))
+  if (state.mustChangePassword) {
+    setAuthState(AUTH_STATES.PASSWORD_CHANGE);
+  } else api("/api/v1/me")
+    .then(() => {
+      scheduleIdleSignOut();
+      return showWorkspace(state.destination);
+    })
     .catch(() => {
-      state.accessToken = null;
-      state.refreshToken = null;
-      state.developmentToken = null;
-      sessionStorage.clear();
+      signOut("Please sign in again.");
     });
 }

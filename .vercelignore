@@ -1,0 +1,10 @@
+.github/
+.pytest_cache/
+backend/
+docs/
+nynsa_platform.egg-info/
+supabase/
+tests/
+Dockerfile
+render.yaml
+pyproject.toml
