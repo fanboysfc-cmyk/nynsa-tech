@@ -9,6 +9,9 @@ const state = {
   destination: sessionStorage.getItem("nynsa-destination") || "/business/overview",
   mustChangePassword: sessionStorage.getItem("nynsa-must-change-password") === "true",
   returnState: "business-login",
+  pendingMfaToken: null,
+  pendingMfaFactorId: null,
+  pendingMfaContext: null,
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -446,6 +449,10 @@ async function handleSignIn(event, endpoint, buttonLabel) {
       showAuthMessage("Enter the current code from your authenticator app, then continue.");
       return;
     }
+    if (body.mfa_enrollment_required) {
+      await beginMfaEnrollment(body);
+      return;
+    }
     await establishSession(body);
   } catch (error) {
     showAuthMessage(error.message);
@@ -454,6 +461,178 @@ async function handleSignIn(event, endpoint, buttonLabel) {
     submit.textContent = buttonLabel;
   }
 }
+
+async function beginMfaEnrollment(login) {
+  if (!login.setup_token || !login.portal || !login.position) {
+    throw new Error("Authenticator setup could not be started. Please sign in again.");
+  }
+
+  state.pendingMfaToken = login.setup_token;
+  state.pendingMfaContext = {
+    portal: login.portal,
+    position: login.position,
+    business_id: login.business_id || null,
+    branch_id: login.branch_id || null,
+  };
+  try {
+    const response = await fetch("/api/v1/auth/mfa/enroll", {
+      method: "POST",
+      headers: {Authorization: `Bearer ${state.pendingMfaToken}`},
+    });
+    const body = await response.json();
+    if (!response.ok) {
+      throw new Error(body.error?.message || "Authenticator setup could not be started.");
+    }
+    if (
+      !body.factor_id
+      || !body.secret
+      || !/^data:image\/(?:svg\+xml|png);/i.test(body.qr_code || "")
+    ) {
+      throw new Error("The authenticator setup response was incomplete.");
+    }
+
+    state.pendingMfaFactorId = body.factor_id;
+    $("#mfa-enrollment-qr").src = body.qr_code;
+    $("#mfa-enrollment-secret").textContent = body.secret;
+    $("#mfa-enrollment-message").hidden = true;
+    $("#mfa-enrollment-form").reset();
+    $("#mfa-enrollment-dialog").showModal();
+  } catch (error) {
+    const signedOut = await discardMfaSetup();
+    throw new Error(
+      signedOut
+        ? error.message
+        : `${error.message} The pending session could not be ended; sign in again after it expires.`,
+    );
+  }
+}
+
+async function discardMfaSetup() {
+  const token = state.pendingMfaToken;
+  state.pendingMfaToken = null;
+  state.pendingMfaFactorId = null;
+  state.pendingMfaContext = null;
+  clearMfaEnrollmentMaterial();
+  if (!token) return true;
+
+  try {
+    const response = await fetch("/api/v1/auth/logout", {
+      method: "POST",
+      headers: {Authorization: `Bearer ${token}`},
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+function clearMfaEnrollmentMaterial() {
+  $("#mfa-enrollment-qr").removeAttribute("src");
+  $("#mfa-enrollment-secret").textContent = "";
+}
+
+async function cancelMfaEnrollment() {
+  const signedOut = await discardMfaSetup();
+  $("#mfa-enrollment-dialog").close();
+  $("#mfa-enrollment-form").reset();
+  $("#mfa-enrollment-message").hidden = true;
+  showAuthMessage("");
+  if (!signedOut) {
+    showToast("Setup was canceled locally, but the pending session could not be ended.", true);
+  }
+}
+
+$("#mfa-enrollment-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = form.querySelector('[type="submit"]');
+  const message = $("#mfa-enrollment-message");
+  const code = new FormData(form).get("code");
+  let tokenToRevoke = null;
+  submit.disabled = true;
+  submit.textContent = "Verifying code…";
+  message.hidden = true;
+
+  try {
+    if (!state.pendingMfaToken || !state.pendingMfaFactorId || !state.pendingMfaContext) {
+      throw new Error("Authenticator setup expired. Please sign in again.");
+    }
+    const verification = await fetch("/api/v1/auth/mfa/verify-enrollment", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${state.pendingMfaToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        factor_id: state.pendingMfaFactorId,
+        code,
+      }),
+    });
+    const verified = await verification.json();
+    if (!verification.ok) {
+      throw new Error(verified.error?.message || "The authenticator code could not be verified.");
+    }
+    tokenToRevoke = verified.access_token;
+    if (!verified.access_token || !verified.refresh_token) {
+      throw new Error("The verified session could not be established. Please sign in again.");
+    }
+
+    const context = state.pendingMfaContext;
+    const refreshResponse = await fetch("/api/v1/auth/refresh", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        refresh_token: verified.refresh_token,
+        portal: context.portal,
+        position: context.position,
+        business_id: context.business_id,
+        branch_id: context.branch_id,
+      }),
+    });
+    const session = await refreshResponse.json();
+    if (!refreshResponse.ok) {
+      throw new Error(session.error?.message || "The verified session could not be established.");
+    }
+
+    tokenToRevoke = session.access_token || verified.access_token;
+    state.pendingMfaToken = null;
+    state.pendingMfaFactorId = null;
+    state.pendingMfaContext = null;
+    $("#mfa-enrollment-dialog").close();
+    clearMfaEnrollmentMaterial();
+    form.reset();
+    await establishSession(session);
+    tokenToRevoke = null;
+    showToast("Authenticator verified.");
+  } catch (error) {
+    if (tokenToRevoke) {
+      state.pendingMfaToken = tokenToRevoke;
+      const signedOut = await discardMfaSetup();
+      $("#mfa-enrollment-dialog").close();
+      form.reset();
+      showAuthMessage(
+        signedOut
+          ? "Authenticator setup is complete. Sign in again with your authenticator code."
+          : "Authenticator setup is complete, but the session could not be ended. Contact support before signing in again.",
+      );
+    } else {
+      message.textContent = error.message;
+      message.hidden = false;
+    }
+  } finally {
+    submit.disabled = false;
+    submit.textContent = "Verify and continue";
+  }
+});
+
+$("#mfa-enrollment-cancel").addEventListener("click", () => {
+  cancelMfaEnrollment().catch((error) => showToast(error.message, true));
+});
+
+$("#mfa-enrollment-dialog").addEventListener("cancel", (event) => {
+  event.preventDefault();
+  cancelMfaEnrollment().catch((error) => showToast(error.message, true));
+});
 
 async function establishSession(session) {
   if (!session.access_token) {

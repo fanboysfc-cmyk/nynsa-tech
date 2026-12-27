@@ -1,0 +1,143 @@
+import asyncio
+
+import pytest
+
+from backend.auth import AuthenticationError, SupabaseAuthAdapter
+
+
+class FakeResponse:
+    def __init__(self, status_code, body=None):
+        self.status_code = status_code
+        self.body = body or {}
+
+    def json(self):
+        return self.body
+
+
+def test_totp_enrollment_replaces_unverified_factors_and_returns_setup_material(monkeypatch):
+    deleted = []
+    created = []
+
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def get(self, url, *, headers):
+            assert url == "https://database.example/auth/v1/factors"
+            assert headers["Authorization"] == "Bearer setup-token"
+            return FakeResponse(200, {
+                "totp": [
+                    {"id": "unverified-factor", "status": "unverified"},
+                ],
+            })
+
+        async def delete(self, url, *, headers):
+            deleted.append(url)
+            return FakeResponse(204)
+
+        async def post(self, url, *, headers, json):
+            created.append((url, json))
+            return FakeResponse(200, {
+                "id": "new-factor",
+                "totp": {
+                    "qr_code": "data:image/svg+xml;utf-8,<svg/>",
+                    "secret": "manual-secret",
+                },
+            })
+
+    monkeypatch.setattr("backend.auth.httpx.AsyncClient", lambda **kwargs: FakeClient())
+    auth = SupabaseAuthAdapter(
+        "https://database.example",
+        anon_key="publishable-key",
+        secret_key="server-secret",
+    )
+
+    result = asyncio.run(auth.enroll_totp("setup-token", "198.51.100.5"))
+
+    assert deleted == ["https://database.example/auth/v1/factors/unverified-factor"]
+    assert created == [(
+        "https://database.example/auth/v1/factors",
+        {"factor_type": "totp", "friendly_name": "NYNSA TECH Authenticator"},
+    )]
+    assert result == {
+        "factor_id": "new-factor",
+        "qr_code": "data:image/svg+xml;utf-8,<svg/>",
+        "secret": "manual-secret",
+    }
+
+
+def test_totp_enrollment_refuses_to_replace_a_verified_factor(monkeypatch):
+    calls = []
+
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def get(self, url, *, headers):
+            return FakeResponse(200, {"totp": [{"id": "verified-factor", "status": "verified"}]})
+
+        async def delete(self, url, *, headers):
+            calls.append("delete")
+            return FakeResponse(204)
+
+        async def post(self, url, *, headers, json):
+            calls.append("post")
+            return FakeResponse(200)
+
+    monkeypatch.setattr("backend.auth.httpx.AsyncClient", lambda **kwargs: FakeClient())
+    auth = SupabaseAuthAdapter("https://database.example", secret_key="server-secret")
+
+    with pytest.raises(AuthenticationError):
+        asyncio.run(auth.enroll_totp("setup-token", "198.51.100.5"))
+
+    assert calls == []
+
+
+def test_totp_factor_listing_rejects_an_unexpected_auth_response(monkeypatch):
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def get(self, url, *, headers):
+            return FakeResponse(200, {})
+
+    monkeypatch.setattr("backend.auth.httpx.AsyncClient", lambda **kwargs: FakeClient())
+    auth = SupabaseAuthAdapter("https://database.example", secret_key="server-secret")
+
+    with pytest.raises(AuthenticationError, match="response is invalid"):
+        asyncio.run(auth.list_mfa_factor_records("setup-token", "198.51.100.5"))
+
+
+def test_totp_verification_requires_a_complete_auth_session(monkeypatch):
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, *, headers, json):
+            return FakeResponse(200, {"access_token": "access-only"})
+
+    monkeypatch.setattr("backend.auth.httpx.AsyncClient", lambda **kwargs: FakeClient())
+    auth = SupabaseAuthAdapter("https://database.example", secret_key="server-secret")
+
+    with pytest.raises(AuthenticationError):
+        asyncio.run(
+            auth.verify_mfa(
+                "factor-id",
+                "challenge-id",
+                "123456",
+                "setup-token",
+                "198.51.100.5",
+            )
+        )

@@ -77,6 +77,11 @@ class PasswordResetRequest(BaseModel):
     password: str = Field(min_length=8, max_length=128)
 
 
+class MfaEnrollmentVerificationRequest(BaseModel):
+    factor_id: str = Field(pattern=r"^[0-9a-fA-F-]{36}$")
+    code: str = Field(pattern=r"^[0-9]{6}$")
+
+
 class AdminLoginRequest(BaseModel):
     email: str = Field(min_length=3, max_length=254)
     position: str = Field(min_length=2, max_length=100)
@@ -102,6 +107,11 @@ class BusinessLoginRequest(BaseModel):
         ):
             raise ValueError("Business UID must contain ten digits")
         return self
+
+
+class MfaEnrollmentRequired(Exception):
+    def __init__(self, session: dict):
+        self.session = session
 
 
 class InvitationRequest(BaseModel):
@@ -382,7 +392,7 @@ async def complete_mfa_if_required(
 
     factors = await supabase_auth.list_mfa_factors(token, client_ip)
     if not factors:
-        raise AuthenticationError("Those details don’t match.")
+        raise MfaEnrollmentRequired(session)
     if code is None:
         await supabase_auth.sign_out_locally(token, client_ip)
         return None
@@ -403,6 +413,32 @@ async def complete_mfa_if_required(
     if verified_claims.get("aal") != "aal2":
         raise AuthenticationError("Those details don’t match.")
     return verified_session
+
+
+async def user_requires_mfa(repository: SupabasePlatformRepository, user_id: str) -> bool:
+    admin = await repository.get_platform_admin(user_id)
+    if admin and admin.get("is_active"):
+        return True
+
+    memberships = await repository.list_memberships()
+    for membership in memberships:
+        business = membership.get("business") or {}
+        if (
+            normalized_label(membership.get("status", "")) != "active"
+            or normalized_label(business.get("status", "")) != "active"
+        ):
+            continue
+        if normalized_label(membership.get("role_key", "")) == "owner":
+            return True
+        for assignment in membership.get("branch_assignments", []):
+            branch = assignment.get("branch") or {}
+            if (
+                normalized_label(assignment.get("role_key", "")) == "manager"
+                and normalized_label(assignment.get("status", "active")) == "active"
+                and normalized_label(branch.get("status", "")) == "active"
+            ):
+                return True
+    return False
 
 
 def matching_business_membership(
@@ -602,6 +638,184 @@ async def auth_recover(payload: RecoveryRequest, request: Request):
         "authentication.password_recovery_requested",
     )
     return {"message": "If the account exists, password reset instructions will be sent."}
+
+
+@app.post("/api/v1/auth/mfa/enroll")
+async def auth_mfa_enroll(
+    request: Request,
+    authorization: str = Header(default="", alias="Authorization"),
+    user_id: str = Depends(identity_from_header),
+):
+    if not settings.supabase_server_configured:
+        raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Authenticator setup is unavailable.")
+
+    client_ip = request_ip(request)
+    token = authorization.removeprefix("Bearer ").strip()
+    identifier = user_id
+    try:
+        claims = await supabase_auth.verify_access_token(token, client_ip)
+        identifier = normalized_label(str(claims.get("email") or user_id))
+        repository = platform_repository(authorization)
+        profile = await active_account_profile(repository)
+        if (
+            str(claims.get("sub")) != user_id
+            or not profile
+            or profile.get("disabled")
+            or claims.get("aal") == "aal2"
+            or not await user_requires_mfa(repository, user_id)
+        ):
+            await record_auth_event(
+                request,
+                identifier,
+                client_ip,
+                "REFUSED",
+                "authentication.mfa_enrollment_refused",
+                actor_id=user_id,
+            )
+            raise PlatformError(403, "MFA_ENROLLMENT_DENIED", "Authenticator setup is not available.")
+
+        enrollment = await supabase_auth.enroll_totp(token, client_ip)
+        try:
+            await record_auth_event(
+                request,
+                user_id,
+                client_ip,
+                "SUCCESS",
+                "authentication.mfa_enrollment_started",
+                actor_id=user_id,
+            )
+        except PlatformError:
+            await sign_out_unreleased_session({"access_token": token}, client_ip)
+            raise
+        return enrollment
+    except PlatformError:
+        await sign_out_unreleased_session({"access_token": token}, client_ip)
+        raise
+    except AuthenticationError as exc:
+        await sign_out_unreleased_session({"access_token": token}, client_ip)
+        await record_auth_event(
+            request,
+            identifier,
+            client_ip,
+            "FAILURE",
+            "authentication.mfa_enrollment_failed",
+            actor_id=user_id,
+        )
+        raise PlatformError(401, "MFA_ENROLLMENT_FAILED", "Authenticator setup could not be started.") from exc
+    except (RepositoryError, httpx.HTTPError) as exc:
+        raise PlatformError(503, "AUTHORIZATION_UNAVAILABLE", "Authenticator setup is unavailable.") from exc
+
+
+@app.post("/api/v1/auth/mfa/verify-enrollment")
+async def auth_mfa_verify_enrollment(
+    payload: MfaEnrollmentVerificationRequest,
+    request: Request,
+    authorization: str = Header(default="", alias="Authorization"),
+    user_id: str = Depends(identity_from_header),
+):
+    if not settings.supabase_server_configured:
+        raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Authenticator setup is unavailable.")
+
+    client_ip = request_ip(request)
+    token = authorization.removeprefix("Bearer ").strip()
+    identifier = user_id
+    try:
+        claims = await supabase_auth.verify_access_token(token, client_ip)
+        identifier = normalized_label(str(claims.get("email") or user_id))
+        if str(claims.get("sub")) != user_id:
+            raise PlatformError(403, "MFA_ENROLLMENT_DENIED", "Authenticator setup is not available.")
+        if await check_signin_rate_limit(request, identifier, client_ip):
+            await record_auth_event(
+                request,
+                identifier,
+                client_ip,
+                "REFUSED",
+                "authentication.mfa_enrollment_rate_limited",
+                actor_id=user_id,
+            )
+            raise PlatformError(401, "MFA_ENROLLMENT_FAILED", "The authenticator code could not be verified.")
+        repository = platform_repository(authorization)
+        profile = await active_account_profile(repository)
+        if (
+            not profile
+            or profile.get("disabled")
+            or claims.get("aal") == "aal2"
+            or not await user_requires_mfa(repository, user_id)
+        ):
+            await record_auth_event(
+                request,
+                identifier,
+                client_ip,
+                "REFUSED",
+                "authentication.mfa_enrollment_refused",
+                actor_id=user_id,
+            )
+            raise PlatformError(403, "MFA_ENROLLMENT_DENIED", "Authenticator setup is not available.")
+
+        challenge_id = await supabase_auth.challenge_mfa(
+            payload.factor_id,
+            token,
+            client_ip,
+        )
+        session = await supabase_auth.verify_mfa(
+            payload.factor_id,
+            challenge_id,
+            payload.code,
+            token,
+            client_ip,
+        )
+        verified_claims = await supabase_auth.verify_access_token(
+            session.get("access_token", ""),
+            client_ip,
+        )
+        if verified_claims.get("aal") != "aal2":
+            await sign_out_unreleased_session(session, client_ip)
+            raise AuthenticationError("The authenticator could not be verified.")
+
+        verified_repository = platform_repository(
+            f"Bearer {session['access_token']}"
+        )
+        verified_profile = await active_account_profile(verified_repository)
+        if (
+            not verified_profile
+            or verified_profile.get("disabled")
+            or not await user_requires_mfa(verified_repository, user_id)
+        ):
+            await sign_out_unreleased_session(session, client_ip)
+            raise AuthenticationError("The account is no longer eligible for access.")
+
+        await record_auth_event(
+            request,
+            user_id,
+            client_ip,
+            "SUCCESS",
+            "authentication.mfa_enrollment_verified",
+            actor_id=user_id,
+        )
+        return {
+            "access_token": session["access_token"],
+            "refresh_token": session.get("refresh_token"),
+        }
+    except PlatformError:
+        await sign_out_unreleased_session(
+            locals().get("session", {"access_token": token}),
+            client_ip,
+        )
+        raise
+    except AuthenticationError as exc:
+        await sign_out_unreleased_session(locals().get("session", {}), client_ip)
+        await record_auth_event(
+            request,
+            identifier,
+            client_ip,
+            "FAILURE",
+            "authentication.mfa_enrollment_failed",
+            actor_id=user_id,
+        )
+        raise PlatformError(401, "MFA_ENROLLMENT_FAILED", "The authenticator code could not be verified.") from exc
+    except (RepositoryError, httpx.HTTPError) as exc:
+        await sign_out_unreleased_session(locals().get("session", {}), client_ip)
+        raise PlatformError(503, "AUTHORIZATION_UNAVAILABLE", "Authenticator setup is unavailable.") from exc
 
 
 @app.post("/api/v1/auth/logout")
@@ -813,6 +1027,26 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
             return await reject_login(
                 request, email, client_ip, "authentication.admin_sign_in_failed", actor_id=subject
             )
+    except MfaEnrollmentRequired as exc:
+        try:
+            await record_auth_event(
+                request,
+                email,
+                client_ip,
+                "REFUSED",
+                "authentication.admin_mfa_enrollment_required",
+                actor_id=subject,
+                metadata={"position": admin["position"]},
+            )
+        except PlatformError:
+            await sign_out_unreleased_session(exc.session, client_ip)
+            raise
+        return {
+            "mfa_enrollment_required": True,
+            "setup_token": exc.session["access_token"],
+            "portal": "administrator",
+            "position": admin["position"],
+        }
     except AuthenticationError as exc:
         await sign_out_unreleased_session(locals().get("session", {}), client_ip)
         await reject_login(request, email, client_ip, "authentication.admin_sign_in_failed")
@@ -971,6 +1205,31 @@ async def business_login(payload: BusinessLoginRequest, request: Request):
                 actor_id=subject,
                 business_id=business["id"],
             )
+    except MfaEnrollmentRequired as exc:
+        branch_id = branches[0]["id"] if len(branches) == 1 else None
+        try:
+            await record_auth_event(
+                request,
+                email,
+                client_ip,
+                "REFUSED",
+                "authentication.business_mfa_enrollment_required",
+                actor_id=subject,
+                business_id=business["id"],
+                branch_id=branch_id,
+                metadata={"role": payload.position},
+            )
+        except PlatformError:
+            await sign_out_unreleased_session(exc.session, client_ip)
+            raise
+        return {
+            "mfa_enrollment_required": True,
+            "setup_token": exc.session["access_token"],
+            "portal": "business",
+            "position": payload.position,
+            "business_id": business["id"],
+            "branch_id": branch_id,
+        }
     except PlatformError:
         raise
     except AuthenticationError:

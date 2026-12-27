@@ -196,6 +196,26 @@
     </form>
   </dialog>
 
+  <dialog id="mfa-enrollment-dialog" aria-labelledby="mfa-enrollment-title">
+    <form id="mfa-enrollment-form">
+      <div class="dialog-heading">
+        <div>
+          <p class="dialog-context">Secure your account</p>
+          <h2 id="mfa-enrollment-title">Set up an authenticator</h2>
+        </div>
+      </div>
+      <p>Scan this code with your authenticator app, then enter the six-digit code it displays.</p>
+      <img id="mfa-enrollment-qr" class="mfa-qr" alt="Authenticator setup QR code">
+      <p class="mfa-manual-key">Can't scan? Enter this key manually: <code id="mfa-enrollment-secret"></code></p>
+      <label>Six-digit authenticator code
+        <input name="code" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" required autocomplete="one-time-code">
+      </label>
+      <p id="mfa-enrollment-message" class="auth-message" role="alert" hidden></p>
+      <button class="submit-button" type="submit">Verify and continue</button>
+      <button class="back-button" id="mfa-enrollment-cancel" type="button">Cancel setup</button>
+    </form>
+  </dialog>
+
   <dialog id="privacy-dialog" aria-labelledby="privacy-title">
     <div class="dialog-content">
       <div class="dialog-heading">

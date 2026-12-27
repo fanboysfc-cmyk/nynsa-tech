@@ -203,7 +203,7 @@ class SupabaseAuthAdapter(AuthProvider):
         if response.status_code >= 400:
             raise AuthenticationError("The password could not be updated.")
 
-    async def list_mfa_factors(
+    async def list_mfa_factor_records(
         self,
         access_token: str,
         client_ip: str,
@@ -214,13 +214,75 @@ class SupabaseAuthAdapter(AuthProvider):
                 headers=self._headers(access_token, client_ip),
             )
         if response.status_code != 200:
-            raise AuthenticationError("Those details don’t match.")
-        payload = response.json()
-        return [
-            factor
-            for factor in payload.get("totp", [])
-            if factor.get("status") == "verified"
-        ]
+            raise AuthenticationError("Authenticator setup is unavailable.")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise AuthenticationError("Authenticator setup response is invalid.") from exc
+        factors = payload.get("totp") if isinstance(payload, dict) else None
+        if not isinstance(factors, list) or any(
+            not isinstance(factor, dict) or not factor.get("id") or not factor.get("status")
+            for factor in factors
+        ):
+            raise AuthenticationError("Authenticator setup response is invalid.")
+        return factors
+
+    async def list_mfa_factors(
+        self,
+        access_token: str,
+        client_ip: str,
+    ) -> list[dict[str, Any]]:
+        factors = await self.list_mfa_factor_records(access_token, client_ip)
+        return [factor for factor in factors if factor.get("status") == "verified"]
+
+    async def enroll_totp(
+        self,
+        access_token: str,
+        client_ip: str,
+    ) -> dict[str, Any]:
+        factors = await self.list_mfa_factor_records(access_token, client_ip)
+        if any(factor.get("status") == "verified" for factor in factors):
+            raise AuthenticationError("An authenticator is already enrolled.")
+
+        async with httpx.AsyncClient(timeout=10) as client:
+            for factor in factors:
+                response = await client.delete(
+                    f"{self.issuer}/factors/{factor['id']}",
+                    headers=self._headers(access_token, client_ip),
+                )
+                if response.status_code >= 400:
+                    raise AuthenticationError("The previous authenticator setup could not be cleared.")
+
+            response = await client.post(
+                f"{self.issuer}/factors",
+                headers=self._headers(access_token, client_ip),
+                json={
+                    "factor_type": "totp",
+                    "friendly_name": "NYNSA TECH Authenticator",
+                },
+            )
+        if response.status_code >= 400:
+            raise AuthenticationError("Authenticator setup could not be started.")
+        try:
+            factor = response.json()
+        except ValueError as exc:
+            raise AuthenticationError("Authenticator setup response is incomplete.") from exc
+        totp = factor.get("totp") if isinstance(factor, dict) else None
+        if (
+            not isinstance(factor, dict)
+            or not factor.get("id")
+            or not isinstance(totp, dict)
+            or not isinstance(totp.get("qr_code"), str)
+            or not totp.get("qr_code")
+            or not isinstance(totp.get("secret"), str)
+            or not totp.get("secret")
+        ):
+            raise AuthenticationError("Authenticator setup response is incomplete.")
+        return {
+            "factor_id": str(factor["id"]),
+            "qr_code": str(totp["qr_code"]),
+            "secret": str(totp["secret"]),
+        }
 
     async def challenge_mfa(
         self,
@@ -236,7 +298,8 @@ class SupabaseAuthAdapter(AuthProvider):
             )
         if response.status_code >= 400:
             raise AuthenticationError("Those details don’t match.")
-        challenge_id = response.json().get("id")
+        payload = response.json()
+        challenge_id = payload.get("id") if isinstance(payload, dict) else None
         if not challenge_id:
             raise AuthenticationError("Those details don’t match.")
         return str(challenge_id)
@@ -257,7 +320,14 @@ class SupabaseAuthAdapter(AuthProvider):
             )
         if response.status_code >= 400:
             raise AuthenticationError("Those details don’t match.")
-        return response.json()
+        session = response.json()
+        if (
+            not isinstance(session, dict)
+            or not session.get("access_token")
+            or not session.get("refresh_token")
+        ):
+            raise AuthenticationError("Those details don’t match.")
+        return session
 
     async def sign_out_locally(self, access_token: str, client_ip: str) -> None:
         async with httpx.AsyncClient(timeout=10) as client:

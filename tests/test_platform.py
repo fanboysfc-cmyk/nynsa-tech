@@ -1,10 +1,11 @@
 from fastapi.testclient import TestClient
 from pathlib import Path
 import asyncio
+import backend.app as platform_app
 import pytest
 from pydantic import ValidationError
 
-from backend.app import BusinessLoginRequest, app, probe_database, settings
+from backend.app import BusinessLoginRequest, app, probe_database, settings, user_requires_mfa
 
 
 client = TestClient(app)
@@ -437,6 +438,204 @@ def test_supabase_auth_routes_fail_safely_when_not_configured():
         "position": "owner",
     })
     assert refresh.status_code == 503
+
+
+def test_admin_without_verified_factor_receives_only_a_restricted_setup_token(monkeypatch):
+    user_id = "20000000-0000-0000-0000-000000000001"
+    monkeypatch.setattr(settings, "supabase_url", "https://database.example")
+    monkeypatch.setattr(settings, "supabase_anon_key", "test-publishable")
+    monkeypatch.setattr(settings, "supabase_secret_key", "test-secret")
+    monkeypatch.setattr(platform_app, "request_ip", lambda request: "203.0.113.4")
+
+    class FakeRepository:
+        async def get_profile(self):
+            return {"id": user_id, "disabled": False, "must_change_password": True}
+
+        async def get_platform_admin(self, subject):
+            assert subject == user_id
+            return {"is_active": True, "position": "CTO"}
+
+    async def no_rate_limit(*args):
+        return False
+
+    async def sign_in(email, password, client_ip):
+        assert email == "admin@example.com"
+        assert password == "SecureTemporaryPassword1!"
+        return {"access_token": "setup-access", "refresh_token": "must-not-leak"}
+
+    async def verify_token(token, client_ip=None):
+        assert token == "setup-access"
+        return {"sub": user_id, "aal": "aal1"}
+
+    async def no_factors(token, client_ip):
+        return []
+
+    events = []
+
+    async def record_event(request, identifier, client_ip, result, action, **kwargs):
+        events.append((result, action, kwargs))
+
+    monkeypatch.setattr(platform_app, "check_signin_rate_limit", no_rate_limit)
+    monkeypatch.setattr(platform_app, "platform_repository", lambda authorization: FakeRepository())
+    monkeypatch.setattr(platform_app, "record_auth_event", record_event)
+    monkeypatch.setattr(platform_app.supabase_auth, "sign_in_with_password", sign_in)
+    monkeypatch.setattr(platform_app.supabase_auth, "verify_access_token", verify_token)
+    monkeypatch.setattr(platform_app.supabase_auth, "list_mfa_factors", no_factors)
+
+    response = client.post("/api/v1/auth/admin/login", json={
+        "email": "admin@example.com",
+        "position": "CTO",
+        "password": "SecureTemporaryPassword1!",
+    })
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "mfa_enrollment_required": True,
+        "setup_token": "setup-access",
+        "portal": "administrator",
+        "position": "CTO",
+    }
+    assert events[0][0:2] == ("REFUSED", "authentication.admin_mfa_enrollment_required")
+
+
+@pytest.mark.parametrize(
+    ("admin", "memberships", "expected"),
+    [
+        ({"is_active": True}, [], True),
+        (
+            None,
+            [{
+                "status": "ACTIVE",
+                "role_key": "owner",
+                "business": {"status": "ACTIVE"},
+                "branch_assignments": [],
+            }],
+            True,
+        ),
+        (
+            None,
+            [{
+                "status": "ACTIVE",
+                "role_key": "member",
+                "business": {"status": "ACTIVE"},
+                "branch_assignments": [{
+                    "role_key": "manager",
+                    "status": "ACTIVE",
+                    "branch": {"status": "ACTIVE"},
+                }],
+            }],
+            True,
+        ),
+        (
+            None,
+            [{
+                "status": "ACTIVE",
+                "role_key": "member",
+                "business": {"status": "ACTIVE"},
+                "branch_assignments": [{
+                    "role_key": "staff",
+                    "status": "ACTIVE",
+                    "branch": {"status": "ACTIVE"},
+                }],
+            }],
+            False,
+        ),
+        ({"is_active": False}, [], False),
+    ],
+)
+def test_mfa_requirement_is_limited_to_admins_owners_and_managers(
+    admin,
+    memberships,
+    expected,
+):
+    class FakeRepository:
+        async def get_platform_admin(self, user_id):
+            return admin
+
+        async def list_memberships(self):
+            return memberships
+
+    assert asyncio.run(user_requires_mfa(FakeRepository(), "user-id")) is expected
+
+
+def test_totp_enrollment_requires_privileged_role_and_returns_verified_session(monkeypatch):
+    user_id = "20000000-0000-0000-0000-000000000002"
+    factor_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    monkeypatch.setattr(settings, "supabase_url", "https://database.example")
+    monkeypatch.setattr(settings, "supabase_anon_key", "test-publishable")
+    monkeypatch.setattr(settings, "supabase_secret_key", "test-secret")
+    monkeypatch.setattr(platform_app, "request_ip", lambda request: "203.0.113.4")
+
+    class FakeRepository:
+        async def get_profile(self):
+            return {"id": user_id, "disabled": False}
+
+    enrolled = []
+    is_privileged = [False]
+
+    async def verify_token(token, client_ip=None):
+        return {"sub": user_id, "aal": "aal2" if token == "verified-access" else "aal1"}
+
+    async def enroll(token, client_ip):
+        enrolled.append(token)
+        return {
+            "factor_id": factor_id,
+            "qr_code": "data:image/svg+xml;utf-8,<svg/>",
+            "secret": "manual-secret",
+        }
+
+    async def eligible(repository, subject):
+        return subject == user_id and is_privileged[0]
+
+    async def audit_event(*args, **kwargs):
+        return None
+
+    async def not_rate_limited(*args):
+        return False
+
+    async def challenge(*args):
+        return "challenge-id"
+
+    async def verify_factor(*args):
+        return {"access_token": "verified-access", "refresh_token": "verified-refresh"}
+
+    monkeypatch.setattr(platform_app, "platform_repository", lambda authorization: FakeRepository())
+    monkeypatch.setattr(platform_app, "user_requires_mfa", eligible)
+    monkeypatch.setattr(platform_app, "check_signin_rate_limit", not_rate_limited)
+    monkeypatch.setattr(platform_app, "record_auth_event", audit_event)
+    monkeypatch.setattr(platform_app.supabase_auth, "verify_access_token", verify_token)
+    monkeypatch.setattr(platform_app.supabase_auth, "enroll_totp", enroll)
+    monkeypatch.setattr(platform_app.supabase_auth, "challenge_mfa", challenge)
+    monkeypatch.setattr(platform_app.supabase_auth, "verify_mfa", verify_factor)
+    app.dependency_overrides[platform_app.identity_from_header] = lambda: user_id
+    try:
+        denied = client.post(
+            "/api/v1/auth/mfa/enroll",
+            headers={"Authorization": "Bearer setup-access"},
+        )
+        assert denied.status_code == 403
+        assert enrolled == []
+
+        is_privileged[0] = True
+        allowed = client.post(
+            "/api/v1/auth/mfa/enroll",
+            headers={"Authorization": "Bearer setup-access"},
+        )
+        assert allowed.status_code == 200
+        assert allowed.json()["factor_id"] == factor_id
+
+        verified = client.post(
+            "/api/v1/auth/mfa/verify-enrollment",
+            headers={"Authorization": "Bearer setup-access"},
+            json={"factor_id": factor_id, "code": "123456"},
+        )
+        assert verified.status_code == 200
+        assert verified.json() == {
+            "access_token": "verified-access",
+            "refresh_token": "verified-refresh",
+        }
+    finally:
+        app.dependency_overrides.pop(platform_app.identity_from_header, None)
 
 
 def test_production_rejects_development_user_header():

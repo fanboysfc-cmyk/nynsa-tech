@@ -339,6 +339,29 @@ dialog form, dialog .dialog-content { padding: 24px; }
 
 dialog form { display: grid; gap: 16px; }
 
+.mfa-qr {
+  display: block;
+  width: min(224px, 100%);
+  height: auto;
+  margin: 0 auto;
+  border: 1px solid var(--border);
+  background: #fff;
+}
+
+.mfa-manual-key {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: .9rem;
+}
+
+.mfa-manual-key code {
+  display: block;
+  margin-top: 6px;
+  color: var(--text);
+  font-size: .9rem;
+  user-select: all;
+}
+
 .toast {
   position: fixed;
   right: 16px;
