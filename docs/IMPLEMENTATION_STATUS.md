@@ -16,11 +16,13 @@
 - Responsive sign-in/workspace UI with business and branch switching, owner billing read view, and shared-computer idle sign-out.
 - GitHub Actions jobs for Python tests, frontend build/syntax checks, and local Supabase migration/RLS tests.
 
-These are repository implementations, not proof of a verified production deployment.
+The administrator bootstrap and dashboards described above are deployed to the
+live Vercel and Render services, and the migration is applied to the linked
+Supabase project.
 
 ## Incomplete product workflows
 
-- The five NYNSA administrator dashboards are implemented in this branch but are not live until the migration is applied and the API/frontend are deployed.
+- The five NYNSA administrator dashboards are live. They remain unavailable until each administrator account is created, changes its temporary password, and completes MFA enrollment.
 - Company setup, branch creation/closure, branch transfers, owner/manager staff provisioning, temporary passwords, optional staff email, and CSV onboarding are not complete.
 - Authenticator recovery and identity-checked account recovery are not complete. The first-time TOTP setup flow is deployed, but no administrator account has been bootstrapped.
 - Permission overrides are stored in the schema but are not yet incorporated into the database permission evaluator.
@@ -31,16 +33,18 @@ These are repository implementations, not proof of a verified production deploym
 
 - Latest local checks: 47 Python tests passed; `npm run build`, JavaScript syntax validation, and `git diff --check` passed.
 - Docker Desktop's Linux engine pipe was unavailable, so `supabase test db` could not connect to local PostgreSQL. As a workaround, the new migration and expanded 60-assertion pgTAP suite passed against the linked Supabase database inside a single `BEGIN`/`ROLLBACK` transaction; the migration was not applied or persisted.
-- The administrator bootstrap migration has not been applied. Its 24-hour deadline begins when it is applied, so apply it only after the API and required Render secret are ready. No administrator accounts have been created by this feature.
-- `PLATFORM_ADMIN_BOOTSTRAP_SECRET` must be set to a strong, private value in Render; it is never embedded in the frontend. Until configured, the account-creation screen remains disabled.
+- The administrator bootstrap migration was applied on 2026-12-28 at 19:44:45 UTC. The database-enforced registration window is OPEN until 2026-12-29 at 19:44:45 UTC and will close permanently at that deadline or after all five seats are filled.
+- Render has the private `PLATFORM_ADMIN_BOOTSTRAP_SECRET`; the live status endpoint confirms registration is enabled. The secret is server-side only and is never embedded in the frontend. No administrator accounts have been created yet; all five positions are available.
+- Commit `711d922` is deployed to Render and Vercel. The live Vercel portal returns HTTP 200, its API rewrite reports bootstrap `OPEN`, and Render `/api/v1/ready` reports the database reachable.
+- GitHub Actions workflow `52370897693` passed on commit `711d922`: backend, frontend, and Docker-backed database/RLS jobs all succeeded.
 - GitHub Actions workflow `52153341600` passed on commit `371cee1`: backend tests, frontend build/syntax checks, and Docker-backed local Supabase migration/RLS tests all succeeded.
-- Created and linked Supabase project `nxzubwvjwetlbhzrdkbo` (`nynsa-tech-platform`, Frankfurt, free nano tier). All four NYNSA migrations are recorded remotely. The PostgREST readiness query returned HTTP 200 after exposing `nynsa` and granting the server role read access only to the global product catalog.
+- Created and linked Supabase project `nxzubwvjwetlbhzrdkbo` (`nynsa-tech-platform`, Frankfurt, free nano tier). All five NYNSA migrations are recorded remotely. The PostgREST readiness query returned HTTP 200 after exposing `nynsa` and granting the server role read access only to the global product catalog.
 - The original pgTAP script returned plan `1..27` through `supabase db query --linked --file`. The expanded administrator/RLS suite returned plan `1..60` and passed in the rollback-only transaction described above. The standard `supabase test db --linked` command remains Docker-dependent. Whole-project lint reports an error in Supabase's built-in `extensions.domain_type_is`; the NYNSA-owned functions had no findings in that lint result. A schema-filtered lint attempt could not establish its temporary database connection.
 - The new project is on the free nano tier; it may pause after inactivity and has no automatic backups. Do not treat it as a production database for major businesses.
 - Production frontend is deployed at https://nynsa-tech-platform.vercel.app. Its `/api/*` rewrite reaches Render.
-- Render service `nynsa-tech-api` is configured with the new project's publishable and server-only API keys and deployed from commit `371cee1`. `/health` and `/api/v1/ready` both return HTTP 200; the readiness response confirms the database is reachable.
+- Render service `nynsa-tech-api` is configured with the new project's publishable and server-only API keys and deployed from commit `711d922`. `/health` and `/api/v1/ready` both return HTTP 200; the readiness response confirms the database is reachable.
 - Supabase legacy `anon` and `service_role` keys remain enabled pending approval to deactivate them. The Render service now uses the new key types; no Supabase key is configured in Vercel.
-- Custom SMTP is not configured, so recovery/invitation email delivery is not production-ready. The new administrator bootstrap remains inactive until its Render secret and database migration are configured.
+- Custom SMTP is not configured, so recovery/invitation email delivery is not production-ready.
 - The deployed Render and Supabase services remain on free tiers, and Vercel is on Hobby. No paid-plan upgrade was made.
 
-Do not treat the platform as production-ready until the incomplete workflows are implemented and the database migration and tenant-isolation tests pass against a verified test environment.
+Do not treat the whole platform as production-ready until the incomplete business workflows, production-tier hosting, backups/monitoring, and required tenant-isolation coverage are addressed.

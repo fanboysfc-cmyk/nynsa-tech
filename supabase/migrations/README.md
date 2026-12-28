@@ -22,9 +22,10 @@ The additive `20261227160000_platform_admin_bootstrap_and_dashboards.sql`
 migration defines five unique administrator seats, their revenue allocations,
 private role dashboards, and owner-scoped Marketing announcement drafts. Its
 24-hour bootstrap timer starts when the migration is applied and is not extended
-by redeployment. Apply it only after the API and private
-`PLATFORM_ADMIN_BOOTSTRAP_SECRET` are ready. The migration is in the repository
-but has not yet been applied to the linked project.
+by redeployment. The API and private `PLATFORM_ADMIN_BOOTSTRAP_SECRET` were
+ready before the migration was applied to the linked project on 2026-12-28 at
+19:44:45 UTC. The live bootstrap window closes at 2026-12-29 19:44:45 UTC.
+Redeployments do not reset this deadline.
 
 The 27-assertion pgTAP suite completed against the linked database through
 `supabase db query --linked --file`. The GitHub Actions workflow also passed
@@ -36,13 +37,11 @@ migrations must still:
 3. Preserve existing `public` RetailOS compatibility.
 4. Include staging RLS/grant tests before deployment.
 
-The expanded administrator/RLS suite now also checks all five dashboards,
+The expanded administrator/RLS suite checks all five dashboards,
 cross-administrator visibility, invoice allocation by currency, and the
 database-enforced setup deadline. All 60 assertions passed against the linked
-database with the new migration and suite enclosed in a single `BEGIN`/`ROLLBACK`
-transaction, so the test did not apply the migration or start its 24-hour setup
-window. The Docker-backed local run remains unavailable because Docker
-Desktop's Linux engine pipe could not be reached.
+database in a rollback-only transaction before release. The GitHub Actions
+Docker-backed migration/RLS suite also passed on release commit `711d922`.
 
 The linked project currently uses the free nano tier. It can pause after
 inactivity and does not include automatic backups, so it is not production-ready
