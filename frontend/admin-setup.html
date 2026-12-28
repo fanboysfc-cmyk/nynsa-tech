@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b100d">
+  <title>NYNSA TECH | Administrator Setup</title>
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <main class="auth-layout">
+    <section class="brand-panel" aria-label="NYNSA TECH">
+      <a class="brand" href="/" aria-label="NYNSA TECH home">
+        <span class="brand-mark" aria-hidden="true">N</span>
+        <span class="brand-name">NYNSA TECH</span>
+      </a>
+
+      <div class="brand-content">
+        <p class="brand-context">Platform administrator onboarding</p>
+        <h1>A controlled setup for invited administrators.</h1>
+        <p class="brand-lede">This one-time process assigns each platform position once. A new account cannot enter its dashboard until its initial password is changed and an authenticator is enrolled.</p>
+      </div>
+
+      <div class="brand-footer">NYNSA TECH administrator account setup.</div>
+    </section>
+
+    <section class="auth-panel" aria-labelledby="setup-heading">
+      <div class="auth-shell">
+        <header class="auth-header">
+          <div class="auth-logo-mobile">
+            <span class="brand-mark" aria-hidden="true">N</span>
+            <strong>NYNSA TECH</strong>
+          </div>
+        </header>
+
+        <div class="auth-content">
+          <p class="auth-context">Restricted setup</p>
+          <h2 id="setup-heading">First-time administrator setup</h2>
+          <p class="auth-lede">This is not public registration. Continue only if NYNSA invited you directly and gave you a one-time setup code. If you were not invited, leave this page without entering information.</p>
+          <p class="bootstrap-window" id="admin-bootstrap-window" role="status">Checking whether setup is available…</p>
+          <p class="auth-message" id="admin-setup-message" role="alert" hidden></p>
+
+          <form id="admin-bootstrap-form" class="login-form" method="post">
+            <label>Administrator position
+              <select name="position" id="admin-bootstrap-position" required disabled>
+                <option value="">Select an available position</option>
+              </select>
+            </label>
+            <label>Full name
+              <input name="display_name" autocomplete="name" required minlength="2" maxlength="120" disabled>
+            </label>
+            <label>Email address
+              <input name="email" type="email" autocomplete="email" required maxlength="254" disabled>
+            </label>
+            <label>Initial password
+              <input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128" disabled>
+            </label>
+            <p class="form-help">Use at least 12 characters with uppercase, lowercase, a number, and a symbol. You must change this password before entering the dashboard and enroll an authenticator.</p>
+            <label>One-time setup code provided by NYNSA
+              <input name="bootstrap_key" type="password" autocomplete="off" spellcheck="false" required minlength="32" maxlength="256" disabled>
+            </label>
+            <p class="form-help">Never enter an existing account password or authenticator code here. NYNSA will not ask you to send this setup code by email or chat.</p>
+            <button class="submit-button" type="submit" disabled>Create administrator account</button>
+          </form>
+
+          <a class="administrator-link" href="/">Return to NYNSA TECH sign in</a>
+        </div>
+
+        <footer class="auth-footer">
+          <span>© 2026 NYNSA TECH</span>
+          <a href="/api/v1/health" target="_blank" rel="noopener">System status</a>
+        </footer>
+      </div>
+    </section>
+  </main>
+  <noscript><p class="form-help">JavaScript is required to check setup availability and submit this form securely.</p></noscript>
+  <script type="module" src="/assets/admin-setup.js"></script>
+</body>
+</html>

@@ -187,12 +187,15 @@ async def lifespan(app: FastAPI):
     yield
 
 
+settings = get_settings()
 app = FastAPI(
     title="NYNSA TECH Platform API",
     version="0.1.0",
     lifespan=lifespan,
+    docs_url=None if settings.app_env == "production" else "/docs",
+    redoc_url=None if settings.app_env == "production" else "/redoc",
+    openapi_url=None if settings.app_env == "production" else "/openapi.json",
 )
-settings = get_settings()
 store = InMemoryStore()
 authorisation = AuthorisationService(store)
 development_auth = InMemoryDevelopmentAuth(store.development_tokens)
@@ -202,6 +205,28 @@ supabase_auth = SupabaseAuthAdapter(
     settings.supabase_secret_key,
     settings.supabase_jwt_secret,
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    response.headers["Cache-Control"] = "no-store"
+    if settings.app_env == "production":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; base-uri 'self'; object-src 'none'; "
+            "script-src 'self'; style-src 'self'; img-src 'self' data:; "
+            "font-src 'self'; connect-src 'self'; form-action 'self'; "
+            "frame-ancestors 'none'; upgrade-insecure-requests"
+        )
+    return response
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,

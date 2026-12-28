@@ -1,0 +1,112 @@
+const form = document.querySelector("#admin-bootstrap-form");
+const statusElement = document.querySelector("#admin-bootstrap-window");
+const messageElement = document.querySelector("#admin-setup-message");
+const positionSelect = document.querySelector("#admin-bootstrap-position");
+const submitButton = form.querySelector('[type="submit"]');
+
+function showMessage(message, isSuccess = false) {
+  messageElement.textContent = message;
+  messageElement.hidden = !message;
+  messageElement.classList.toggle("success", Boolean(message) && isSuccess);
+}
+
+function setFormEnabled(enabled) {
+  form.querySelectorAll("input, select").forEach((field) => {
+    field.disabled = !enabled;
+  });
+  submitButton.disabled = !enabled;
+}
+
+async function loadAdminBootstrapStatus() {
+  statusElement.textContent = "Checking whether setup is available…";
+  positionSelect.replaceChildren(new Option("Select an available position", ""));
+  setFormEnabled(false);
+
+  try {
+    const response = await fetch("/api/v1/admin/bootstrap/status");
+    const body = await response.json();
+    if (!response.ok) {
+      throw new Error(body.error?.message || "Administrator setup is unavailable.");
+    }
+
+    const positions = [
+      "CEO",
+      "CTO",
+      "COO",
+      "CFO",
+      "Head of Marketing & Communications",
+    ];
+    const availablePositions = positions.filter((position) =>
+      body.available_positions?.includes(position)
+    );
+    for (const position of availablePositions) {
+      positionSelect.add(new Option(position, position));
+    }
+
+    const canRegister = body.state === "OPEN"
+      && body.registration_enabled === true
+      && availablePositions.length > 0;
+    if (body.registration_enabled !== true) {
+      statusElement.textContent = "Administrator setup is unavailable. Contact the NYNSA representative who invited you.";
+    } else if (body.state !== "OPEN") {
+      statusElement.textContent = "The one-time setup window is closed. New administrator accounts cannot be created.";
+    } else if (!availablePositions.length) {
+      statusElement.textContent = "All five administrator positions have been assigned.";
+    } else {
+      const deadline = new Date(body.expires_at);
+      const deadlineText = Number.isNaN(deadline.valueOf())
+        ? "the server deadline"
+        : new Intl.DateTimeFormat(undefined, {
+          dateStyle: "medium",
+          timeStyle: "short",
+        }).format(deadline);
+      statusElement.textContent =
+        `${body.accounts_created} of 5 positions assigned. Setup closes ${deadlineText}.`;
+    }
+    setFormEnabled(canRegister);
+  } catch (error) {
+    statusElement.textContent = error.message;
+    setFormEnabled(false);
+  }
+}
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const values = Object.fromEntries(new FormData(form));
+  submitButton.disabled = true;
+  submitButton.textContent = "Creating account…";
+  showMessage("");
+
+  try {
+    const response = await fetch("/api/v1/admin/bootstrap", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        email: values.email,
+        display_name: values.display_name,
+        position: values.position,
+        password: values.password,
+        bootstrap_key: values.bootstrap_key,
+      }),
+    });
+    const body = await response.json();
+    if (!response.ok) {
+      throw new Error(body.error?.message || "Administrator setup could not be completed.");
+    }
+
+    form.reset();
+    showMessage(
+      "Your account was created. Sign in, change your initial password, and enroll an authenticator before opening the dashboard.",
+      true,
+    );
+  } catch (error) {
+    form.elements.password.value = "";
+    form.elements.bootstrap_key.value = "";
+    showMessage(error.message);
+  } finally {
+    submitButton.textContent = "Create administrator account";
+    await loadAdminBootstrapStatus();
+  }
+});
+
+loadAdminBootstrapStatus();

@@ -111,7 +111,6 @@ async function api(path, options = {}) {
 
 const AUTH_STATES = {
   ADMINISTRATOR_LOGIN: "administrator-login",
-  ADMINISTRATOR_BOOTSTRAP: "administrator-bootstrap",
   BUSINESS_LOGIN: "business-login",
   FORGOT_PASSWORD: "forgot-password",
   PASSWORD_CHANGE: "password-change",
@@ -122,7 +121,6 @@ let authState = AUTH_STATES.BUSINESS_LOGIN;
 function setAuthState(nextState) {
   authState = nextState;
   const administratorForm = $("#administrator-form");
-  const administratorBootstrapForm = $("#administrator-bootstrap-form");
   const businessForm = $("#business-form");
   const forgotForm = $("#forgot-password-form");
   const passwordChangeForm = $("#password-change-form");
@@ -131,7 +129,6 @@ function setAuthState(nextState) {
   const administratorSetupLink = $("#administrator-setup-link");
 
   administratorForm.hidden = nextState !== AUTH_STATES.ADMINISTRATOR_LOGIN;
-  administratorBootstrapForm.hidden = nextState !== AUTH_STATES.ADMINISTRATOR_BOOTSTRAP;
   businessForm.hidden = nextState !== AUTH_STATES.BUSINESS_LOGIN;
   forgotForm.hidden = nextState !== AUTH_STATES.FORGOT_PASSWORD;
   passwordChangeForm.hidden = nextState !== AUTH_STATES.PASSWORD_CHANGE;
@@ -145,9 +142,6 @@ function setAuthState(nextState) {
       field.querySelector("input").value = "";
     });
   }
-  if (nextState !== AUTH_STATES.ADMINISTRATOR_BOOTSTRAP) {
-    administratorBootstrapForm.elements.bootstrap_key.value = "";
-  }
   showAuthMessage("");
 
   if (nextState === AUTH_STATES.ADMINISTRATOR_LOGIN) {
@@ -156,13 +150,6 @@ function setAuthState(nextState) {
     $("#auth-eyebrow").textContent = "Administrator access";
     $("#auth-heading").textContent = "Administrator sign in";
     $("#auth-description").textContent = "Access your NYNSA TECH administration workspace.";
-  }
-
-  if (nextState === AUTH_STATES.ADMINISTRATOR_BOOTSTRAP) {
-    $("#auth-eyebrow").textContent = "Administrator account setup";
-    $("#auth-heading").textContent = "Create an administrator account";
-    $("#auth-description").textContent = "Registration is limited to five unique positions and closes permanently after the setup deadline.";
-    loadAdminBootstrapStatus();
   }
 
   if (nextState === AUTH_STATES.BUSINESS_LOGIN) {
@@ -185,72 +172,6 @@ function setAuthState(nextState) {
 }
 
 $("#administrator-link").addEventListener("click", () => setAuthState(AUTH_STATES.ADMINISTRATOR_LOGIN));
-$("#administrator-setup-link").addEventListener("click", () =>
-  setAuthState(AUTH_STATES.ADMINISTRATOR_BOOTSTRAP)
-);
-$("#bootstrap-back").addEventListener("click", () =>
-  setAuthState(AUTH_STATES.ADMINISTRATOR_LOGIN)
-);
-
-async function loadAdminBootstrapStatus() {
-  const statusElement = $("#admin-bootstrap-window");
-  const positionSelect = $("#admin-bootstrap-position");
-  const form = $("#administrator-bootstrap-form");
-  statusElement.textContent = "Checking the administrator setup window…";
-  positionSelect.replaceChildren(new Option("Select an available position", ""));
-
-  try {
-    const response = await fetch("/api/v1/admin/bootstrap/status");
-    const body = await response.json();
-    if (!response.ok) {
-      throw new Error(body.error?.message || "Administrator account setup is unavailable.");
-    }
-
-    const canonicalPositions = [
-      "CEO",
-      "CTO",
-      "COO",
-      "CFO",
-      "Head of Marketing & Communications",
-    ];
-    const availablePositions = canonicalPositions.filter((position) =>
-      body.available_positions?.includes(position)
-    );
-    for (const position of availablePositions) {
-      positionSelect.add(new Option(position, position));
-    }
-
-    const canRegister = body.state === "OPEN"
-      && body.registration_enabled === true
-      && availablePositions.length > 0;
-    if (body.registration_enabled !== true) {
-      statusElement.textContent = "Administrator setup is not configured. Contact the platform administrator.";
-    } else if (body.state !== "OPEN") {
-      statusElement.textContent = "The 24-hour setup window is closed. Administrator account creation is locked.";
-    } else {
-      const deadline = new Date(body.expires_at);
-      const deadlineText = Number.isNaN(deadline.valueOf())
-        ? "the server deadline"
-        : new Intl.DateTimeFormat(undefined, {
-          dateStyle: "medium",
-          timeStyle: "short",
-        }).format(deadline);
-      statusElement.textContent = canRegister
-        ? `${body.accounts_created} of 5 accounts created. Setup closes ${deadlineText}.`
-        : "All available administrator positions have been claimed.";
-    }
-    form.querySelectorAll("input, select").forEach((field) => {
-      field.disabled = !canRegister;
-    });
-    form.querySelector('[type="submit"]').disabled = !canRegister;
-  } catch (error) {
-    statusElement.textContent = error.message;
-    form.querySelectorAll("input, select").forEach((field) => {
-      field.disabled = true;
-    });
-    form.querySelector('[type="submit"]').disabled = true;
-  }
-}
 $("#back-to-business").addEventListener("click", () => setAuthState(AUTH_STATES.BUSINESS_LOGIN));
 $("#business-role").addEventListener("change", updateBusinessUidRequirement);
 updateBusinessUidRequirement();
@@ -965,51 +886,6 @@ async function establishSession(session) {
 $("#administrator-form").addEventListener("submit", (event) =>
   handleSignIn(event, "/api/v1/auth/admin/login", "Sign in as administrator")
 );
-
-$("#administrator-bootstrap-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const submit = form.querySelector('[type="submit"]');
-  const values = Object.fromEntries(new FormData(form));
-  submit.disabled = true;
-  submit.textContent = "Creating account…";
-  showAuthMessage("");
-
-  try {
-    const response = await fetch("/api/v1/admin/bootstrap", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({
-        email: values.email,
-        display_name: values.display_name,
-        position: values.position,
-        password: values.password,
-        bootstrap_key: values.bootstrap_key,
-      }),
-    });
-    const body = await response.json();
-    if (!response.ok) {
-      throw new Error(body.error?.message || "Administrator account setup failed.");
-    }
-
-    form.reset();
-    await loadAdminBootstrapStatus();
-    setAuthState(AUTH_STATES.ADMINISTRATOR_LOGIN);
-    $("#administrator-form [name='email']").value = values.email;
-    $("#administrator-form [name='position']").value = values.position;
-    showAuthMessage(
-      "Account created. Sign in with your temporary password, change it, and enroll an authenticator to continue.",
-      true,
-    );
-  } catch (error) {
-    form.elements.bootstrap_key.value = "";
-    showAuthMessage(error.message);
-    await loadAdminBootstrapStatus();
-  } finally {
-    submit.disabled = false;
-    submit.textContent = "Create administrator account";
-  }
-});
 
 $("#business-form").addEventListener("submit", (event) =>
   handleSignIn(event, "/api/v1/auth/business/login", "Continue to business")

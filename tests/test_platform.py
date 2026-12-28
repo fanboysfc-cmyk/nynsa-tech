@@ -17,6 +17,23 @@ def test_health():
     assert response.json()["status"] == "ok"
 
 
+def test_production_responses_include_security_headers(monkeypatch):
+    monkeypatch.setattr(settings, "app_env", "production")
+
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert response.headers["strict-transport-security"] == "max-age=31536000"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+    assert response.headers["permissions-policy"] == "camera=(), microphone=(), geolocation=()"
+    assert response.headers["cross-origin-resource-policy"] == "same-origin"
+    assert response.headers["cache-control"] == "no-store"
+    assert "img-src 'self' data:" in response.headers["content-security-policy"]
+    assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+
+
 def test_readiness_does_not_claim_external_services():
     response = client.get("/api/v1/ready")
     body = response.json()
@@ -894,7 +911,6 @@ def test_login_page_contains_working_control_contract():
     javascript = Path("frontend/app.js").read_text(encoding="utf-8")
     required_ids = [
         "administrator-form",
-        "administrator-bootstrap-form",
         "business-form",
         "administrator-link",
         "administrator-setup-link",
@@ -911,18 +927,34 @@ def test_login_page_contains_working_control_contract():
     assert "event.preventEvent" not in javascript
     assert 'grid-template-columns: 48% 52%' in Path("frontend/styles.css").read_text(encoding="utf-8")
     assert 'id="administrator-form" class="login-form" method="post" hidden' in html
-    assert 'id="administrator-bootstrap-form" class="login-form" method="post" hidden' in html
     assert 'id="business-form" class="login-form" method="post">' in html
     assert 'id="forgot-password-form" class="login-form" method="post" hidden' in html
     assert 'id="password-change-form" class="login-form" method="post" hidden' in html
     assert 'id="recovery-form" method="post"' in html
     assert 'id="mfa-enrollment-form" method="post"' in html
     assert 'id="admin-announcement-form" method="post"' in javascript
+    assert 'href="/admin-setup.html"' in html
+    assert "administrator-bootstrap-form" not in html
+    assert "bootstrap_key" not in html
     assert 'class="mfa-field" hidden' in html
     assert "nynsa.tech" not in html
     assert "nynsatech.com" not in html
     assert "support@nynsa.tech" not in javascript
     assert "Support requests are not connected in this portal yet." in html
+
+
+def test_admin_setup_page_explains_invitation_only_flow():
+    html = Path("frontend/admin-setup.html").read_text(encoding="utf-8")
+    javascript = Path("frontend/admin-setup.js").read_text(encoding="utf-8")
+
+    assert 'id="admin-bootstrap-form" class="login-form" method="post"' in html
+    assert "This is not public registration." in html
+    assert "NYNSA invited you directly" in html
+    assert "One-time setup code provided by NYNSA" in html
+    assert "23.75%" not in html
+    assert 'src="/assets/admin-setup.js"' in html
+    assert 'fetch("/api/v1/admin/bootstrap/status")' in javascript
+    assert 'fetch("/api/v1/admin/bootstrap"' in javascript
 
 
 def _configure_admin_bootstrap(monkeypatch, bootstrap_secret="test-bootstrap-secret-with-at-least-32-chars"):
