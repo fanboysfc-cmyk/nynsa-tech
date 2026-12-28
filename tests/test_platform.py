@@ -902,7 +902,7 @@ def test_login_page_contains_working_control_contract():
         "business-recovery",
         "privacy-security",
         "need-assistance",
-        "support-form",
+        "support-dialog",
         "workspace-signout",
         "admin-communications-nav",
     ]
@@ -916,6 +916,10 @@ def test_login_page_contains_working_control_contract():
     assert 'id="forgot-password-form" class="login-form" hidden' in html
     assert 'id="password-change-form" class="login-form" hidden' in html
     assert 'class="mfa-field" hidden' in html
+    assert "nynsa.tech" not in html
+    assert "nynsatech.com" not in html
+    assert "support@nynsa.tech" not in javascript
+    assert "Support requests are not connected in this portal yet." in html
 
 
 def _configure_admin_bootstrap(monkeypatch, bootstrap_secret="test-bootstrap-secret-with-at-least-32-chars"):

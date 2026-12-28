@@ -80,7 +80,7 @@
 
           <form id="administrator-form" class="login-form" hidden>
             <label>Administrator email
-              <input name="email" type="email" autocomplete="email" required maxlength="254" placeholder="name@nynsa.tech">
+              <input name="email" type="email" autocomplete="email" required maxlength="254">
             </label>
             <label>Assigned position
               <select name="position" required>
@@ -135,7 +135,7 @@
 
           <form id="forgot-password-form" class="login-form" hidden>
             <label>Email address
-              <input name="email" type="email" autocomplete="email" required maxlength="254" placeholder="you@nynsatech.com">
+              <input name="email" type="email" autocomplete="email" required maxlength="254">
             </label>
             <button class="submit-button" type="submit">Send reset instructions</button>
             <button class="back-button" type="button" id="forgot-back">Back to sign in</button>
@@ -259,7 +259,7 @@
   </dialog>
 
   <dialog id="support-dialog" aria-labelledby="support-title">
-    <form id="support-form">
+    <div class="dialog-content support-content">
       <div class="dialog-heading">
         <div>
           <p class="dialog-context">Support</p>
@@ -267,14 +267,10 @@
         </div>
         <button class="icon-button" type="button" data-close-dialog aria-label="Close">×</button>
       </div>
-      <label>Your email
-        <input name="email" type="email" required maxlength="254" autocomplete="email">
-      </label>
-      <label>How can we help?
-        <textarea name="message" required minlength="10" maxlength="1000" rows="5"></textarea>
-      </label>
-      <button class="submit-button" type="submit">Prepare support request</button>
-    </form>
+      <p>Support requests are not connected in this portal yet.</p>
+      <p>For help, contact the owner or manager who issued your account. Never share your password, administrator setup code, or authenticator code.</p>
+      <button class="submit-button" type="button" data-close-dialog>Close</button>
+    </div>
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>

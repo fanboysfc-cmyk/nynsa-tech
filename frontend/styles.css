@@ -360,6 +360,7 @@ dialog form, dialog .dialog-content { padding: 24px; }
 }
 
 dialog form { display: grid; gap: 16px; }
+dialog .support-content { display: grid; gap: 16px; }
 
 .mfa-qr {
   display: block;

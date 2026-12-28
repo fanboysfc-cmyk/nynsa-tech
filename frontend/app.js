@@ -1086,16 +1086,6 @@ $("#forgot-password-form").addEventListener("submit", async (event) => {
 $("#privacy-security").addEventListener("click", () => openDialog("privacy-dialog"));
 $("#need-assistance").addEventListener("click", () => openDialog("support-dialog"));
 
-$("#support-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const payload = Object.fromEntries(new FormData(event.currentTarget));
-  const subject = encodeURIComponent("NYNSA TECH support request");
-  const body = encodeURIComponent(`Email: ${payload.email}\n\n${payload.message}`);
-  window.location.href = `mailto:support@nynsa.tech?subject=${subject}&body=${body}`;
-  event.currentTarget.closest("dialog").close();
-  showToast("Support request prepared in your email app");
-});
-
 document.querySelectorAll("[data-close-dialog]").forEach((button) => {
   button.addEventListener("click", () => button.closest("dialog")?.close());
 });
