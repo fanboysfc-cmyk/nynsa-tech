@@ -538,7 +538,7 @@ async function renderAdminCommunications(dashboard) {
     </section>
     <section class="panel">
       <h2>New draft</h2>
-      <form class="admin-announcement-form" id="admin-announcement-form">
+      <form class="admin-announcement-form" id="admin-announcement-form" method="post">
         <label>Title<input name="title" required minlength="3" maxlength="160"></label>
         <label>Message<textarea name="body" required minlength="10" maxlength="10000"></textarea></label>
         <button class="submit-button" type="submit">Save draft</button>

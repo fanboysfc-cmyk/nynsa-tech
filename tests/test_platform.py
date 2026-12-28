@@ -910,11 +910,14 @@ def test_login_page_contains_working_control_contract():
         assert f'id="{element_id}"' in html
     assert "event.preventEvent" not in javascript
     assert 'grid-template-columns: 48% 52%' in Path("frontend/styles.css").read_text(encoding="utf-8")
-    assert 'id="administrator-form" class="login-form" hidden' in html
-    assert 'id="administrator-bootstrap-form" class="login-form" hidden' in html
-    assert 'id="business-form" class="login-form">' in html
-    assert 'id="forgot-password-form" class="login-form" hidden' in html
-    assert 'id="password-change-form" class="login-form" hidden' in html
+    assert 'id="administrator-form" class="login-form" method="post" hidden' in html
+    assert 'id="administrator-bootstrap-form" class="login-form" method="post" hidden' in html
+    assert 'id="business-form" class="login-form" method="post">' in html
+    assert 'id="forgot-password-form" class="login-form" method="post" hidden' in html
+    assert 'id="password-change-form" class="login-form" method="post" hidden' in html
+    assert 'id="recovery-form" method="post"' in html
+    assert 'id="mfa-enrollment-form" method="post"' in html
+    assert 'id="admin-announcement-form" method="post"' in javascript
     assert 'class="mfa-field" hidden' in html
     assert "nynsa.tech" not in html
     assert "nynsatech.com" not in html

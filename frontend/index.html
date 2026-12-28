@@ -45,7 +45,7 @@
           <p class="auth-lede" id="auth-description">Owners and managers enter their Business UID. Staff can sign in with their business name and Staff ID or email.</p>
           <p class="auth-message" id="auth-message" role="alert" hidden></p>
 
-          <form id="business-form" class="login-form">
+          <form id="business-form" class="login-form" method="post">
             <label id="business-uid-field" hidden>Business UID
               <input name="business_id" inputmode="numeric" pattern="[0-9]{10}" autocomplete="off" minlength="10" maxlength="10" placeholder="10-digit business UID" disabled>
             </label>
@@ -78,7 +78,7 @@
             <button class="submit-button" type="submit">Continue to business</button>
           </form>
 
-          <form id="administrator-form" class="login-form" hidden>
+          <form id="administrator-form" class="login-form" method="post" hidden>
             <label>Administrator email
               <input name="email" type="email" autocomplete="email" required maxlength="254">
             </label>
@@ -108,7 +108,7 @@
             <button class="back-button" type="button" id="back-to-business">Back to business sign in</button>
           </form>
 
-          <form id="administrator-bootstrap-form" class="login-form" hidden>
+          <form id="administrator-bootstrap-form" class="login-form" method="post" hidden>
             <p class="bootstrap-window" id="admin-bootstrap-window" role="status">Checking the administrator setup window…</p>
             <label>Administrator position
               <select name="position" id="admin-bootstrap-position" required>
@@ -133,7 +133,7 @@
             <button class="back-button" type="button" id="bootstrap-back">Back to administrator sign in</button>
           </form>
 
-          <form id="forgot-password-form" class="login-form" hidden>
+          <form id="forgot-password-form" class="login-form" method="post" hidden>
             <label>Email address
               <input name="email" type="email" autocomplete="email" required maxlength="254">
             </label>
@@ -141,7 +141,7 @@
             <button class="back-button" type="button" id="forgot-back">Back to sign in</button>
           </form>
 
-          <form id="password-change-form" class="login-form" hidden>
+          <form id="password-change-form" class="login-form" method="post" hidden>
             <label>New password
               <input name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="128">
             </label>
@@ -208,7 +208,7 @@
   </section>
 
   <dialog id="recovery-dialog" aria-labelledby="recovery-title">
-    <form id="recovery-form">
+    <form id="recovery-form" method="post">
       <div class="dialog-heading">
         <div>
           <p class="dialog-context">Account recovery</p>
@@ -224,7 +224,7 @@
   </dialog>
 
   <dialog id="mfa-enrollment-dialog" aria-labelledby="mfa-enrollment-title">
-    <form id="mfa-enrollment-form">
+    <form id="mfa-enrollment-form" method="post">
       <div class="dialog-heading">
         <div>
           <p class="dialog-context">Secure your account</p>
