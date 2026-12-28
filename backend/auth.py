@@ -62,6 +62,14 @@ class SupabaseAuthAdapter(AuthProvider):
                 raise AuthenticationError("The client address is invalid.") from exc
         return headers
 
+    def _admin_headers(self) -> dict[str, str]:
+        if not self.secret_key:
+            raise AuthenticationError("Administrator provisioning is not configured.")
+        return {
+            **self._headers(),
+            "Authorization": f"Bearer {self.secret_key}",
+        }
+
     async def _get_jwks(self) -> dict[str, dict[str, Any]]:
         if time.monotonic() < self._jwks_expires_at and self._jwks:
             return self._jwks
@@ -202,6 +210,48 @@ class SupabaseAuthAdapter(AuthProvider):
             )
         if response.status_code >= 400:
             raise AuthenticationError("The password could not be updated.")
+
+    async def create_user(
+        self,
+        email: str,
+        password: str,
+        display_name: str,
+    ) -> str:
+        if not self.secret_key:
+            raise AuthenticationError("Administrator provisioning is not configured.")
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.post(
+                f"{self.issuer}/admin/users",
+                headers=self._admin_headers(),
+                json={
+                    "email": email,
+                    "password": password,
+                    "email_confirm": True,
+                    "user_metadata": {"display_name": display_name},
+                },
+            )
+        if response.status_code >= 400:
+            raise AuthenticationError("The administrator account could not be created.")
+        try:
+            user = response.json()
+        except ValueError as exc:
+            raise AuthenticationError("The administrator account response is invalid.") from exc
+        user_id = user.get("id") if isinstance(user, dict) else None
+        returned_email = user.get("email") if isinstance(user, dict) else None
+        if not user_id or str(returned_email or "").strip().lower() != email:
+            raise AuthenticationError("The administrator account response is invalid.")
+        return str(user_id)
+
+    async def delete_user(self, user_id: str) -> None:
+        if not self.secret_key:
+            raise AuthenticationError("Administrator provisioning is not configured.")
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.delete(
+                f"{self.issuer}/admin/users/{user_id}",
+                headers=self._admin_headers(),
+            )
+        if response.status_code >= 400:
+            raise AuthenticationError("The unassigned administrator account could not be removed.")
 
     async def list_mfa_factor_records(
         self,

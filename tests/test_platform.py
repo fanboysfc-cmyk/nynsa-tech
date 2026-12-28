@@ -894,21 +894,204 @@ def test_login_page_contains_working_control_contract():
     javascript = Path("frontend/app.js").read_text(encoding="utf-8")
     required_ids = [
         "administrator-form",
+        "administrator-bootstrap-form",
         "business-form",
         "administrator-link",
+        "administrator-setup-link",
         "admin-recovery",
         "business-recovery",
         "privacy-security",
         "need-assistance",
         "support-form",
         "workspace-signout",
+        "admin-communications-nav",
     ]
     for element_id in required_ids:
         assert f'id="{element_id}"' in html
     assert "event.preventEvent" not in javascript
     assert 'grid-template-columns: 48% 52%' in Path("frontend/styles.css").read_text(encoding="utf-8")
     assert 'id="administrator-form" class="login-form" hidden' in html
+    assert 'id="administrator-bootstrap-form" class="login-form" hidden' in html
     assert 'id="business-form" class="login-form">' in html
     assert 'id="forgot-password-form" class="login-form" hidden' in html
     assert 'id="password-change-form" class="login-form" hidden' in html
     assert 'class="mfa-field" hidden' in html
+
+
+def _configure_admin_bootstrap(monkeypatch, bootstrap_secret="test-bootstrap-secret-with-at-least-32-chars"):
+    monkeypatch.setattr(settings, "supabase_url", "https://database.example")
+    monkeypatch.setattr(settings, "supabase_anon_key", "test-publishable")
+    monkeypatch.setattr(settings, "supabase_secret_key", "test-server-secret")
+    monkeypatch.setattr(
+        settings,
+        "platform_admin_bootstrap_secret",
+        bootstrap_secret,
+    )
+    monkeypatch.setattr(platform_app, "request_ip", lambda request: "203.0.113.8")
+
+    async def not_rate_limited(*args):
+        return False
+
+    monkeypatch.setattr(platform_app, "check_signin_rate_limit", not_rate_limited)
+
+
+def _admin_bootstrap_payload(**overrides):
+    return {
+        "email": " CTO@example.com ",
+        "display_name": "  Chief Technology Officer  ",
+        "position": "CTO",
+        "password": "TemporaryPassword1!",
+        "bootstrap_key": "test-bootstrap-secret-with-at-least-32-chars",
+        **overrides,
+    }
+
+
+def test_admin_bootstrap_wrong_code_is_audited_and_does_not_create_user(monkeypatch):
+    _configure_admin_bootstrap(monkeypatch)
+    events = []
+
+    async def record_event(*args, **kwargs):
+        events.append((args, kwargs))
+
+    async def unexpected_create(*args, **kwargs):
+        pytest.fail("Supabase Auth must not be called with an invalid setup code")
+
+    monkeypatch.setattr(platform_app, "record_auth_event", record_event)
+    monkeypatch.setattr(platform_app.supabase_auth, "create_user", unexpected_create)
+
+    response = client.post(
+        "/api/v1/admin/bootstrap",
+        json=_admin_bootstrap_payload(bootstrap_key="wrong-code-but-long-enough-for-validation"),
+    )
+
+    assert response.status_code == 401
+    assert response.json()["error"]["message"] == "Those details don’t match."
+    assert events[0][0][3:5] == ("FAILURE", "authentication.admin_bootstrap_failed")
+
+
+def test_admin_bootstrap_creates_one_role_without_returning_a_session(monkeypatch):
+    _configure_admin_bootstrap(monkeypatch)
+    user_id = "20000000-0000-0000-0000-000000000010"
+    created_users = []
+    registrations = []
+
+    class FakeRepository:
+        async def get_platform_admin_bootstrap_status(self):
+            return {
+                "state": "OPEN",
+                "available_positions": ["CEO", "CTO"],
+            }
+
+        async def register_platform_admin(self, payload):
+            registrations.append(payload)
+            return {
+                "ok": True,
+                "user_id": user_id,
+                "position": "CTO",
+                "revenue_share_bps": 2375,
+            }
+
+    async def create_user(email, password, display_name):
+        created_users.append((email, password, display_name))
+        return user_id
+
+    monkeypatch.setattr(platform_app, "system_repository", lambda: FakeRepository())
+    monkeypatch.setattr(platform_app.supabase_auth, "create_user", create_user)
+
+    response = client.post("/api/v1/admin/bootstrap", json=_admin_bootstrap_payload())
+
+    assert response.status_code == 201
+    assert response.json() == {
+        "status": "created",
+        "position": "CTO",
+        "revenue_share_bps": 2375,
+        "must_change_password": True,
+        "mfa_required": True,
+    }
+    assert created_users == [(
+        "cto@example.com",
+        "TemporaryPassword1!",
+        "Chief Technology Officer",
+    )]
+    assert registrations[0]["p_user_id"] == user_id
+    assert registrations[0]["p_position"] == "CTO"
+    assert "p_password" not in registrations[0]
+    assert "p_bootstrap_key" not in registrations[0]
+    assert "access_token" not in response.json()
+    assert "refresh_token" not in response.json()
+
+
+def test_admin_bootstrap_removes_auth_user_when_database_claim_loses_race(monkeypatch):
+    _configure_admin_bootstrap(monkeypatch)
+    user_id = "20000000-0000-0000-0000-000000000011"
+    deleted_users = []
+    audited = []
+
+    class FakeRepository:
+        async def get_platform_admin_bootstrap_status(self):
+            return {"state": "OPEN", "available_positions": ["CTO"]}
+
+        async def register_platform_admin(self, payload):
+            return {"ok": False, "code": "POSITION_FILLED"}
+
+    async def create_user(*args):
+        return user_id
+
+    async def delete_user(value):
+        deleted_users.append(value)
+
+    async def record_event(*args, **kwargs):
+        audited.append(kwargs)
+
+    monkeypatch.setattr(platform_app, "system_repository", lambda: FakeRepository())
+    monkeypatch.setattr(platform_app.supabase_auth, "create_user", create_user)
+    monkeypatch.setattr(platform_app.supabase_auth, "delete_user", delete_user)
+    monkeypatch.setattr(platform_app, "record_auth_event", record_event)
+
+    response = client.post("/api/v1/admin/bootstrap", json=_admin_bootstrap_payload())
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "ADMIN_POSITION_FILLED"
+    assert deleted_users == [user_id]
+    assert audited[0]["metadata"]["reason"] == "POSITION_FILLED"
+
+
+def test_admin_bootstrap_is_closed_when_server_secret_is_not_configured(monkeypatch):
+    _configure_admin_bootstrap(monkeypatch, bootstrap_secret="")
+
+    response = client.post("/api/v1/admin/bootstrap", json=_admin_bootstrap_payload())
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "ADMIN_BOOTSTRAP_UNAVAILABLE"
+
+
+def test_admin_dashboard_uses_the_user_scoped_database_repository(monkeypatch):
+    user = client.post("/api/v1/users/register", json={
+        "email": "dashboard-admin@example.com",
+        "display_name": "Dashboard Admin",
+    }).json()
+    _configure_admin_bootstrap(monkeypatch)
+    monkeypatch.setattr(settings, "app_env", "development")
+
+    class FakeRepository:
+        async def get_platform_admin_dashboard(self):
+            return {
+                "position": "CTO",
+                "revenue_share_bps": 2375,
+                "revenue": [],
+                "metrics": {"sign_in_failures_24h": 0},
+            }
+
+    monkeypatch.setattr(
+        platform_app,
+        "platform_repository",
+        lambda authorization: FakeRepository(),
+    )
+    response = client.get(
+        "/api/v1/admin/dashboard",
+        headers={"X-User-ID": user["id"]},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["position"] == "CTO"
+    assert response.json()["revenue"] == []

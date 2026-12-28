@@ -16,5 +16,7 @@ services:
         sync: false
       - key: SUPABASE_SECRET_KEY
         sync: false
+      - key: PLATFORM_ADMIN_BOOTSTRAP_SECRET
+        sync: false
       - key: CORS_ORIGINS
         value: https://nynsa-tech-platform.vercel.app

@@ -5,8 +5,10 @@ import hashlib
 import hmac
 import ipaddress
 import logging
+import re
 import httpx
 from datetime import datetime, timezone
+from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -87,6 +89,53 @@ class AdminLoginRequest(BaseModel):
     position: str = Field(min_length=2, max_length=100)
     password: str = Field(min_length=8, max_length=128)
     mfa_code: str | None = Field(default=None, pattern=r"^[0-9]{6}$")
+
+
+AdminPosition = Literal[
+    "CEO",
+    "CTO",
+    "COO",
+    "CFO",
+    "Head of Marketing & Communications",
+]
+
+
+class AdminBootstrapRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    display_name: str = Field(min_length=2, max_length=120)
+    position: AdminPosition
+    password: str = Field(min_length=12, max_length=128)
+    bootstrap_key: str = Field(min_length=32, max_length=256)
+
+    @model_validator(mode="after")
+    def validate_bootstrap_credentials(self):
+        self.email = self.email.strip().lower()
+        self.display_name = " ".join(self.display_name.split())
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", self.email):
+            raise ValueError("Enter a valid administrator email address")
+        if not (
+            any(character.islower() for character in self.password)
+            and any(character.isupper() for character in self.password)
+            and any(character.isdigit() for character in self.password)
+            and any(not character.isalnum() for character in self.password)
+        ):
+            raise ValueError(
+                "Password must include lowercase, uppercase, numeric, and symbol characters"
+            )
+        return self
+
+
+class AdminAnnouncementRequest(BaseModel):
+    title: str = Field(min_length=3, max_length=160)
+    body: str = Field(min_length=10, max_length=10000)
+
+    @model_validator(mode="after")
+    def normalize_announcement(self):
+        self.title = self.title.strip()
+        self.body = self.body.strip()
+        if len(self.title) < 3 or len(self.body) < 10:
+            raise ValueError("Announcement title or message is too short")
+        return self
 
 
 class BusinessLoginRequest(BaseModel):
@@ -963,6 +1012,325 @@ async def auth_reset_password(
         actor_id=user_id,
     )
     return {"status": "password_updated"}
+
+
+@app.get("/api/v1/admin/bootstrap/status")
+async def admin_bootstrap_status():
+    if not settings.supabase_server_configured:
+        raise PlatformError(
+            503,
+            "SUPABASE_NOT_CONFIGURED",
+            "Administrator account setup is unavailable.",
+        )
+    try:
+        status = await system_repository().get_platform_admin_bootstrap_status()
+    except (RepositoryError, httpx.HTTPError) as exc:
+        raise PlatformError(
+            503,
+            "ADMIN_BOOTSTRAP_UNAVAILABLE",
+            "Administrator account setup is unavailable.",
+        ) from exc
+    status["registration_enabled"] = len(
+        settings.platform_admin_bootstrap_secret
+    ) >= 32
+    return status
+
+
+@app.post("/api/v1/admin/bootstrap", status_code=201)
+async def admin_bootstrap(payload: AdminBootstrapRequest, request: Request):
+    if (
+        not settings.supabase_server_configured
+        or len(settings.platform_admin_bootstrap_secret) < 32
+    ):
+        raise PlatformError(
+            503,
+            "ADMIN_BOOTSTRAP_UNAVAILABLE",
+            "Administrator account setup is unavailable.",
+        )
+
+    client_ip = request_ip(request)
+    if await check_signin_rate_limit(request, payload.email, client_ip):
+        await record_auth_event(
+            request,
+            payload.email,
+            client_ip,
+            "REFUSED",
+            "authentication.admin_bootstrap_rate_limited",
+            metadata={"position": payload.position},
+        )
+        raise PlatformError(
+            429,
+            "ADMIN_BOOTSTRAP_RATE_LIMITED",
+            "Too many setup attempts. Wait before trying again.",
+        )
+
+    if not hmac.compare_digest(
+        payload.bootstrap_key,
+        settings.platform_admin_bootstrap_secret,
+    ):
+        await reject_login(
+            request,
+            payload.email,
+            client_ip,
+            "authentication.admin_bootstrap_failed",
+            metadata={"position": payload.position},
+        )
+        raise PlatformError(401, "AUTH_INVALID", "Those details don’t match.")
+
+    repository = system_repository()
+    try:
+        bootstrap = await repository.get_platform_admin_bootstrap_status()
+    except (RepositoryError, httpx.HTTPError) as exc:
+        raise PlatformError(
+            503,
+            "ADMIN_BOOTSTRAP_UNAVAILABLE",
+            "Administrator account setup is unavailable.",
+        ) from exc
+
+    available_positions = bootstrap.get("available_positions")
+    if not isinstance(available_positions, list) or not all(
+        isinstance(position, str) for position in available_positions
+    ):
+        raise PlatformError(
+            503,
+            "ADMIN_BOOTSTRAP_UNAVAILABLE",
+            "Administrator account setup is unavailable.",
+        )
+    if (
+        bootstrap.get("state") != "OPEN"
+        or payload.position not in available_positions
+    ):
+        await record_auth_event(
+            request,
+            payload.email,
+            client_ip,
+            "REFUSED",
+            "authentication.admin_bootstrap_unavailable",
+            metadata={"position": payload.position},
+        )
+        if bootstrap.get("state") != "OPEN":
+            raise PlatformError(
+                410,
+                "ADMIN_BOOTSTRAP_LOCKED",
+                "The administrator account setup window is closed.",
+            )
+        raise PlatformError(
+            409,
+            "ADMIN_POSITION_FILLED",
+            "That administrator position has already been assigned.",
+        )
+
+    try:
+        user_id = await supabase_auth.create_user(
+            payload.email,
+            payload.password,
+            payload.display_name,
+        )
+    except (AuthenticationError, httpx.HTTPError) as exc:
+        await reject_login(
+            request,
+            payload.email,
+            client_ip,
+            "authentication.admin_bootstrap_failed",
+            metadata={"position": payload.position},
+        )
+        raise PlatformError(
+            401,
+            "ADMIN_BOOTSTRAP_FAILED",
+            "The account could not be created. Check the details and try again.",
+        ) from exc
+
+    async def rollback_auth_user() -> None:
+        try:
+            await supabase_auth.delete_user(user_id)
+        except (AuthenticationError, httpx.HTTPError) as exc:
+            logger.exception(
+                "Unable to roll back unassigned administrator Auth user",
+                extra={"user_id": user_id},
+            )
+            raise PlatformError(
+                503,
+                "ADMIN_BOOTSTRAP_ROLLBACK_FAILED",
+                "Account setup needs administrator support before it can be retried.",
+            ) from exc
+
+    try:
+        result = await repository.register_platform_admin({
+            "p_user_id": user_id,
+            "p_email": payload.email,
+            "p_display_name": payload.display_name,
+            "p_position": payload.position,
+            "p_source_ip": client_ip,
+            "p_device": request.headers.get("user-agent", "")[:500],
+            "p_account_hash": account_hash(payload.email),
+            "p_ip_hash": address_hash(client_ip),
+        })
+    except (RepositoryError, httpx.HTTPError) as exc:
+        await rollback_auth_user()
+        await record_auth_event(
+            request,
+            payload.email,
+            client_ip,
+            "REFUSED",
+            "authentication.admin_bootstrap_failed",
+            actor_id=user_id,
+            metadata={"position": payload.position, "reason": "database_unavailable"},
+        )
+        raise PlatformError(
+            503,
+            "ADMIN_BOOTSTRAP_UNAVAILABLE",
+            "Administrator account setup could not be completed.",
+        ) from exc
+
+    if (
+        result.get("ok") is not True
+        or result.get("user_id") != user_id
+        or result.get("position") != payload.position
+    ):
+        await rollback_auth_user()
+        code = result.get("code")
+        await record_auth_event(
+            request,
+            payload.email,
+            client_ip,
+            "REFUSED",
+            "authentication.admin_bootstrap_unavailable",
+            actor_id=user_id,
+            metadata={"position": payload.position, "reason": code or "invalid_result"},
+        )
+        if code == "BOOTSTRAP_LOCKED":
+            raise PlatformError(
+                410,
+                "ADMIN_BOOTSTRAP_LOCKED",
+                "The administrator account setup window is closed.",
+            )
+        if code == "POSITION_FILLED":
+            raise PlatformError(
+                409,
+                "ADMIN_POSITION_FILLED",
+                "That administrator position has already been assigned.",
+            )
+        raise PlatformError(
+            409,
+            "ADMIN_BOOTSTRAP_REJECTED",
+            "The administrator account could not be assigned to that position.",
+        )
+
+    return {
+        "status": "created",
+        "position": payload.position,
+        "revenue_share_bps": result["revenue_share_bps"],
+        "must_change_password": True,
+        "mfa_required": True,
+    }
+
+
+@app.get("/api/v1/admin/dashboard")
+async def admin_dashboard(
+    authorization: str = Header(default="", alias="Authorization"),
+    user_id: str = Depends(identity_from_header),
+):
+    if not settings.supabase_server_configured:
+        raise PlatformError(
+            503,
+            "SUPABASE_NOT_CONFIGURED",
+            "Administrator dashboard is unavailable.",
+        )
+    try:
+        return await platform_repository(authorization).get_platform_admin_dashboard()
+    except RepositoryError as exc:
+        raise PlatformError(
+            403,
+            "ADMIN_DASHBOARD_DENIED",
+            "Administrator dashboard access is not available for this session.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise PlatformError(
+            503,
+            "ADMIN_DASHBOARD_UNAVAILABLE",
+            "Administrator dashboard is unavailable.",
+        ) from exc
+
+
+@app.get("/api/v1/admin/announcements")
+async def list_admin_announcements(
+    authorization: str = Header(default="", alias="Authorization"),
+    user_id: str = Depends(identity_from_header),
+):
+    if not settings.supabase_server_configured:
+        raise PlatformError(
+            503,
+            "SUPABASE_NOT_CONFIGURED",
+            "Announcements are unavailable.",
+        )
+    repository = platform_repository(authorization)
+    try:
+        if not await repository.is_platform_position(
+            "Head of Marketing & Communications"
+        ):
+            raise PlatformError(
+                403,
+                "ADMIN_ANNOUNCEMENTS_DENIED",
+                "Announcements are only available to Marketing and Communications.",
+            )
+        return {"announcements": await repository.list_platform_announcements()}
+    except PlatformError:
+        raise
+    except RepositoryError as exc:
+        raise PlatformError(
+            403,
+            "ADMIN_ANNOUNCEMENTS_DENIED",
+            "Announcements are not available for this session.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise PlatformError(
+            503,
+            "ADMIN_ANNOUNCEMENTS_UNAVAILABLE",
+            "Announcements are unavailable.",
+        ) from exc
+
+
+@app.post("/api/v1/admin/announcements", status_code=201)
+async def create_admin_announcement(
+    payload: AdminAnnouncementRequest,
+    authorization: str = Header(default="", alias="Authorization"),
+    user_id: str = Depends(identity_from_header),
+):
+    if not settings.supabase_server_configured:
+        raise PlatformError(
+            503,
+            "SUPABASE_NOT_CONFIGURED",
+            "Announcements are unavailable.",
+        )
+    repository = platform_repository(authorization)
+    try:
+        if not await repository.is_platform_position(
+            "Head of Marketing & Communications"
+        ):
+            raise PlatformError(
+                403,
+                "ADMIN_ANNOUNCEMENTS_DENIED",
+                "Announcements are only available to Marketing and Communications.",
+            )
+        return await repository.create_platform_announcement(
+            user_id,
+            payload.title.strip(),
+            payload.body.strip(),
+        )
+    except PlatformError:
+        raise
+    except RepositoryError as exc:
+        raise PlatformError(
+            403,
+            "ADMIN_ANNOUNCEMENTS_DENIED",
+            "Announcements are not available for this session.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise PlatformError(
+            503,
+            "ADMIN_ANNOUNCEMENTS_UNAVAILABLE",
+            "Announcements are unavailable.",
+        ) from exc
 
 
 @app.post("/api/v1/auth/admin/login")

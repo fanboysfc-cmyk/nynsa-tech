@@ -26,10 +26,11 @@ function showToast(message, isError = false) {
   window.setTimeout(() => toast.classList.remove("visible"), 4000);
 }
 
-function showAuthMessage(message) {
+function showAuthMessage(message, isSuccess = false) {
   const element = $("#auth-message");
   element.textContent = message;
   element.hidden = !message;
+  element.classList.toggle("success", Boolean(message) && isSuccess);
 }
 
 function updateBusinessUidRequirement() {
@@ -110,6 +111,7 @@ async function api(path, options = {}) {
 
 const AUTH_STATES = {
   ADMINISTRATOR_LOGIN: "administrator-login",
+  ADMINISTRATOR_BOOTSTRAP: "administrator-bootstrap",
   BUSINESS_LOGIN: "business-login",
   FORGOT_PASSWORD: "forgot-password",
   PASSWORD_CHANGE: "password-change",
@@ -120,24 +122,31 @@ let authState = AUTH_STATES.BUSINESS_LOGIN;
 function setAuthState(nextState) {
   authState = nextState;
   const administratorForm = $("#administrator-form");
+  const administratorBootstrapForm = $("#administrator-bootstrap-form");
   const businessForm = $("#business-form");
   const forgotForm = $("#forgot-password-form");
   const passwordChangeForm = $("#password-change-form");
   const authLinks = $("#auth-links");
   const administratorLink = $("#administrator-link");
+  const administratorSetupLink = $("#administrator-setup-link");
 
   administratorForm.hidden = nextState !== AUTH_STATES.ADMINISTRATOR_LOGIN;
+  administratorBootstrapForm.hidden = nextState !== AUTH_STATES.ADMINISTRATOR_BOOTSTRAP;
   businessForm.hidden = nextState !== AUTH_STATES.BUSINESS_LOGIN;
   forgotForm.hidden = nextState !== AUTH_STATES.FORGOT_PASSWORD;
   passwordChangeForm.hidden = nextState !== AUTH_STATES.PASSWORD_CHANGE;
   authLinks.hidden = nextState === AUTH_STATES.PASSWORD_CHANGE;
   administratorLink.hidden = nextState !== AUTH_STATES.BUSINESS_LOGIN;
+  administratorSetupLink.hidden = nextState !== AUTH_STATES.ADMINISTRATOR_LOGIN;
   if (nextState !== AUTH_STATES.BUSINESS_LOGIN && nextState !== AUTH_STATES.ADMINISTRATOR_LOGIN) {
     document.querySelectorAll(".mfa-field").forEach((field) => {
       field.hidden = true;
       field.querySelector("input").required = false;
       field.querySelector("input").value = "";
     });
+  }
+  if (nextState !== AUTH_STATES.ADMINISTRATOR_BOOTSTRAP) {
+    administratorBootstrapForm.elements.bootstrap_key.value = "";
   }
   showAuthMessage("");
 
@@ -147,6 +156,13 @@ function setAuthState(nextState) {
     $("#auth-eyebrow").textContent = "Administrator access";
     $("#auth-heading").textContent = "Administrator sign in";
     $("#auth-description").textContent = "Access your NYNSA TECH administration workspace.";
+  }
+
+  if (nextState === AUTH_STATES.ADMINISTRATOR_BOOTSTRAP) {
+    $("#auth-eyebrow").textContent = "Administrator account setup";
+    $("#auth-heading").textContent = "Create an administrator account";
+    $("#auth-description").textContent = "Registration is limited to five unique positions and closes permanently after the setup deadline.";
+    loadAdminBootstrapStatus();
   }
 
   if (nextState === AUTH_STATES.BUSINESS_LOGIN) {
@@ -169,6 +185,72 @@ function setAuthState(nextState) {
 }
 
 $("#administrator-link").addEventListener("click", () => setAuthState(AUTH_STATES.ADMINISTRATOR_LOGIN));
+$("#administrator-setup-link").addEventListener("click", () =>
+  setAuthState(AUTH_STATES.ADMINISTRATOR_BOOTSTRAP)
+);
+$("#bootstrap-back").addEventListener("click", () =>
+  setAuthState(AUTH_STATES.ADMINISTRATOR_LOGIN)
+);
+
+async function loadAdminBootstrapStatus() {
+  const statusElement = $("#admin-bootstrap-window");
+  const positionSelect = $("#admin-bootstrap-position");
+  const form = $("#administrator-bootstrap-form");
+  statusElement.textContent = "Checking the administrator setup window…";
+  positionSelect.replaceChildren(new Option("Select an available position", ""));
+
+  try {
+    const response = await fetch("/api/v1/admin/bootstrap/status");
+    const body = await response.json();
+    if (!response.ok) {
+      throw new Error(body.error?.message || "Administrator account setup is unavailable.");
+    }
+
+    const canonicalPositions = [
+      "CEO",
+      "CTO",
+      "COO",
+      "CFO",
+      "Head of Marketing & Communications",
+    ];
+    const availablePositions = canonicalPositions.filter((position) =>
+      body.available_positions?.includes(position)
+    );
+    for (const position of availablePositions) {
+      positionSelect.add(new Option(position, position));
+    }
+
+    const canRegister = body.state === "OPEN"
+      && body.registration_enabled === true
+      && availablePositions.length > 0;
+    if (body.registration_enabled !== true) {
+      statusElement.textContent = "Administrator setup is not configured. Contact the platform administrator.";
+    } else if (body.state !== "OPEN") {
+      statusElement.textContent = "The 24-hour setup window is closed. Administrator account creation is locked.";
+    } else {
+      const deadline = new Date(body.expires_at);
+      const deadlineText = Number.isNaN(deadline.valueOf())
+        ? "the server deadline"
+        : new Intl.DateTimeFormat(undefined, {
+          dateStyle: "medium",
+          timeStyle: "short",
+        }).format(deadline);
+      statusElement.textContent = canRegister
+        ? `${body.accounts_created} of 5 accounts created. Setup closes ${deadlineText}.`
+        : "All available administrator positions have been claimed.";
+    }
+    form.querySelectorAll("input, select").forEach((field) => {
+      field.disabled = !canRegister;
+    });
+    form.querySelector('[type="submit"]').disabled = !canRegister;
+  } catch (error) {
+    statusElement.textContent = error.message;
+    form.querySelectorAll("input, select").forEach((field) => {
+      field.disabled = true;
+    });
+    form.querySelector('[type="submit"]').disabled = true;
+  }
+}
 $("#back-to-business").addEventListener("click", () => setAuthState(AUTH_STATES.BUSINESS_LOGIN));
 $("#business-role").addEventListener("change", updateBusinessUidRequirement);
 updateBusinessUidRequirement();
@@ -176,17 +258,24 @@ updateBusinessUidRequirement();
 async function showWorkspace(destination = "/business/overview") {
   $("#auth-layout").hidden = true;
   $("#workspace-layout").hidden = false;
-  $("#workspace-status").textContent = destination.includes("/admin/")
-    ? "NYNSA administrator"
+  const isAdministrator = state.portal === "administrator";
+  $("#workspace-status").textContent = isAdministrator
+    ? `${state.position} workspace`
     : "Business workspace";
-  if (state.portal === "administrator") {
+  document.querySelectorAll("[data-business-only]").forEach((button) => {
+    button.hidden = isAdministrator;
+  });
+  $("#admin-communications-nav").hidden = !(
+    isAdministrator && state.position === "Head of Marketing & Communications"
+  );
+  if (isAdministrator) {
     $("#business-selector").hidden = true;
     $("#branch-selector").hidden = true;
   } else {
     await loadWorkspaceSelectors();
   }
   const billingButton = document.querySelector('[data-view="billing"]');
-  billingButton.hidden = state.portal !== "business" || state.position !== "owner";
+  billingButton.hidden = isAdministrator || state.position !== "owner";
   await renderWorkspaceView(destination.includes("/billing") ? "billing" : "overview");
 }
 
@@ -202,13 +291,26 @@ async function renderWorkspaceView(view) {
     billing: "Billing",
     notifications: "Notifications",
     account: "Account",
+    communications: "Communications",
   };
-  $("#workspace-title").textContent = titles[view];
   const content = $("#workspace-content");
   if (state.portal === "administrator") {
-    content.innerHTML = `<section class="panel"><h2>${escapeHtml(state.position || "Administrator")}</h2><p>The administrator workspace is not available yet.</p></section>`;
+    const adminView = view === "communications"
+      && state.position === "Head of Marketing & Communications"
+      ? "communications"
+      : "overview";
+    $("#workspace-title").textContent = adminView === "communications"
+      ? "Communications"
+      : `${state.position} dashboard`;
+    content.innerHTML = '<section class="panel"><p>Loading administrator data…</p></section>';
+    try {
+      await renderAdminWorkspaceView(adminView);
+    } catch (error) {
+      content.innerHTML = `<section class="panel"><h2>Unable to load</h2><p>${escapeHtml(error.message)}</p></section>`;
+    }
     return;
   }
+  $("#workspace-title").textContent = titles[view] || "Overview";
   content.innerHTML = '<div class="panel"><p>Loading…</p></div>';
 
   try {
@@ -288,6 +390,186 @@ async function renderWorkspaceView(view) {
   } catch (error) {
     content.innerHTML = `<div class="panel"><h2>Unable to load</h2><p>${escapeHtml(error.message)}</p></div>`;
   }
+}
+
+const ADMIN_DASHBOARD_DETAILS = {
+  CEO: {
+    description: "Platform direction and aggregate business portfolio health.",
+    heading: "Business portfolio",
+    metrics: [
+      ["Businesses", "businesses_total"],
+      ["Active", "businesses_active"],
+      ["Suspended", "businesses_suspended"],
+    ],
+  },
+  CTO: {
+    description: "Technical security activity for the platform.",
+    heading: "Authentication activity · last 24 hours",
+    metrics: [
+      ["Successful sign-ins", "sign_in_successes_24h"],
+      ["Failed sign-ins", "sign_in_failures_24h"],
+    ],
+  },
+  COO: {
+    description: "Business onboarding and operational throughput.",
+    heading: "Business applications",
+    metrics: [
+      ["Submitted", "applications_submitted"],
+      ["Under review", "applications_under_review"],
+      ["Information requested", "applications_information_requested"],
+      ["Approved", "applications_approved"],
+      ["Rejected", "applications_rejected"],
+    ],
+  },
+  CFO: {
+    description: "Subscription activity and recorded invoice collections.",
+    heading: "Billing activity",
+    metrics: [
+      ["Active subscriptions", "subscriptions_active"],
+      ["Successful invoices", "invoices_successful"],
+      ["Pending invoices", "invoices_pending"],
+    ],
+  },
+  "Head of Marketing & Communications": {
+    description: "Communications planning and your revenue allocation.",
+    heading: "Communications planning",
+    metrics: [["Draft announcements", "announcements_drafts"]],
+  },
+};
+
+function formatAdminCount(value) {
+  const count = Number(value);
+  return Number.isFinite(count) && count >= 0
+    ? new Intl.NumberFormat().format(count)
+    : "—";
+}
+
+function formatAdminAmount(value, currency) {
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return "—";
+  return `${escapeHtml(currency)} ${new Intl.NumberFormat(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(amount)}`;
+}
+
+function formatAdminDate(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.valueOf())
+    ? "Date unavailable"
+    : new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(date);
+}
+
+async function renderAdminWorkspaceView(view) {
+  const dashboard = await api("/api/v1/admin/dashboard");
+  if (dashboard.position !== state.position) {
+    throw new Error("The administrator position does not match this session.");
+  }
+  if (view === "communications") {
+    await renderAdminCommunications(dashboard);
+    return;
+  }
+
+  const details = ADMIN_DASHBOARD_DETAILS[dashboard.position];
+  if (!details) throw new Error("This administrator dashboard is not configured.");
+  const share = Number(dashboard.revenue_share_bps);
+  const revenueRows = (dashboard.revenue || []).map((item) => `
+    <tr>
+      <th scope="row">${escapeHtml(item.currency)}</th>
+      <td>${formatAdminAmount(item.total_collected, item.currency)}</td>
+      <td>${formatAdminAmount(item.my_allocation, item.currency)}</td>
+      <td>${formatAdminAmount(item.company_reserve, item.currency)}</td>
+    </tr>
+  `).join("");
+  const metrics = details.metrics.map(([label, key]) => `
+    <div><dt>${escapeHtml(label)}</dt><dd>${formatAdminCount(dashboard.metrics?.[key])}</dd></div>
+  `).join("");
+
+  $("#workspace-content").innerHTML = `
+    <section class="panel admin-intro">
+      <h2>${escapeHtml(dashboard.display_name || dashboard.position)}</h2>
+      <p>${escapeHtml(details.description)}</p>
+      <dl class="admin-highlight">
+        <div><dt>Your allocation</dt><dd>${Number.isFinite(share) ? (share / 100).toFixed(2) : "—"}%</dd></div>
+        <div><dt>Unallocated company share</dt><dd>${formatAdminCount(dashboard.company_retained_bps / 100)}%</dd></div>
+      </dl>
+    </section>
+    <section class="panel">
+      <h2>Revenue allocation</h2>
+      <p>${escapeHtml(dashboard.revenue_basis)}</p>
+      ${revenueRows
+        ? `<div class="admin-table-wrap"><table class="admin-revenue-table">
+            <thead><tr><th>Currency</th><th>Collected</th><th>Your allocation</th><th>Company reserve</th></tr></thead>
+            <tbody>${revenueRows}</tbody>
+          </table></div>`
+        : "<p>No successful subscription invoices have been recorded. Revenue allocations will appear here when real invoice payments are recorded.</p>"}
+      <p class="form-help">Amounts are grouped by currency without conversion. Allocations are indicative shares of recorded invoice revenue, not legal equity or guaranteed payouts.</p>
+    </section>
+    <section class="panel">
+      <h2>${escapeHtml(details.heading)}</h2>
+      <dl class="admin-metrics">${metrics}</dl>
+    </section>
+  `;
+}
+
+async function renderAdminCommunications(dashboard) {
+  if (dashboard.position !== "Head of Marketing & Communications") {
+    throw new Error("Communications access is not available for this position.");
+  }
+  const data = await api("/api/v1/admin/announcements");
+  const items = data.announcements || [];
+  const announcementList = items.length
+    ? items.map((item) => `
+      <article class="admin-announcement">
+        <h3>${escapeHtml(item.title)}</h3>
+        <p class="form-help">Draft saved ${escapeHtml(formatAdminDate(item.created_at))}</p>
+        <p>${escapeHtml(item.body)}</p>
+      </article>
+    `).join("")
+    : "<p>No draft announcements have been saved.</p>";
+
+  $("#workspace-content").innerHTML = `
+    <section class="panel admin-intro">
+      <h2>Communications planning</h2>
+      <p>Save private announcement drafts. Drafts are not published or sent to businesses.</p>
+    </section>
+    <section class="panel">
+      <h2>New draft</h2>
+      <form class="admin-announcement-form" id="admin-announcement-form">
+        <label>Title<input name="title" required minlength="3" maxlength="160"></label>
+        <label>Message<textarea name="body" required minlength="10" maxlength="10000"></textarea></label>
+        <button class="submit-button" type="submit">Save draft</button>
+      </form>
+    </section>
+    <section class="panel">
+      <h2>Saved drafts</h2>
+      <div class="admin-announcement-list">${announcementList}</div>
+    </section>
+  `;
+
+  $("#admin-announcement-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const submit = form.querySelector('[type="submit"]');
+    const values = Object.fromEntries(new FormData(form));
+    submit.disabled = true;
+    submit.textContent = "Saving draft…";
+    try {
+      await api("/api/v1/admin/announcements", {
+        method: "POST",
+        body: JSON.stringify(values),
+      });
+      showToast("Draft saved.");
+      await renderAdminWorkspaceView("communications");
+    } catch (error) {
+      showToast(error.message, true);
+      submit.disabled = false;
+      submit.textContent = "Save draft";
+    }
+  });
 }
 
 async function loadWorkspaceSelectors() {
@@ -683,6 +965,51 @@ async function establishSession(session) {
 $("#administrator-form").addEventListener("submit", (event) =>
   handleSignIn(event, "/api/v1/auth/admin/login", "Sign in as administrator")
 );
+
+$("#administrator-bootstrap-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = form.querySelector('[type="submit"]');
+  const values = Object.fromEntries(new FormData(form));
+  submit.disabled = true;
+  submit.textContent = "Creating account…";
+  showAuthMessage("");
+
+  try {
+    const response = await fetch("/api/v1/admin/bootstrap", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        email: values.email,
+        display_name: values.display_name,
+        position: values.position,
+        password: values.password,
+        bootstrap_key: values.bootstrap_key,
+      }),
+    });
+    const body = await response.json();
+    if (!response.ok) {
+      throw new Error(body.error?.message || "Administrator account setup failed.");
+    }
+
+    form.reset();
+    await loadAdminBootstrapStatus();
+    setAuthState(AUTH_STATES.ADMINISTRATOR_LOGIN);
+    $("#administrator-form [name='email']").value = values.email;
+    $("#administrator-form [name='position']").value = values.position;
+    showAuthMessage(
+      "Account created. Sign in with your temporary password, change it, and enroll an authenticator to continue.",
+      true,
+    );
+  } catch (error) {
+    form.elements.bootstrap_key.value = "";
+    showAuthMessage(error.message);
+    await loadAdminBootstrapStatus();
+  } finally {
+    submit.disabled = false;
+    submit.textContent = "Create administrator account";
+  }
+});
 
 $("#business-form").addEventListener("submit", (event) =>
   handleSignIn(event, "/api/v1/auth/business/login", "Continue to business")

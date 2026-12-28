@@ -128,6 +128,84 @@ class SupabasePlatformRepository(SupabaseRepository):
         records = self.handle(response)
         return records[0] if records else None
 
+    async def get_platform_admin_bootstrap_status(self) -> dict[str, Any]:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(
+                f"{self.base_url}/rest/v1/rpc/platform_admin_bootstrap_status",
+                headers=self.privileged_headers(),
+                json={},
+            )
+        result = self.handle(response)
+        if not isinstance(result, dict):
+            raise RepositoryError("Administrator bootstrap status response is invalid")
+        return result
+
+    async def register_platform_admin(self, payload: dict[str, Any]) -> dict[str, Any]:
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.post(
+                f"{self.base_url}/rest/v1/rpc/register_platform_admin",
+                headers=self.privileged_headers(),
+                json=payload,
+            )
+        result = self.handle(response)
+        if not isinstance(result, dict):
+            raise RepositoryError("Administrator registration response is invalid")
+        return result
+
+    async def get_platform_admin_dashboard(self) -> dict[str, Any]:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(
+                f"{self.base_url}/rest/v1/rpc/platform_admin_dashboard_summary",
+                headers=self.headers(),
+                json={},
+            )
+        result = self.handle(response)
+        if not isinstance(result, dict):
+            raise RepositoryError("Administrator dashboard response is invalid")
+        return result
+
+    async def is_platform_position(self, position: str) -> bool:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(
+                f"{self.base_url}/rest/v1/rpc/has_platform_position",
+                headers=self.headers(),
+                json={"p_position": position},
+            )
+        return bool(self.handle(response))
+
+    async def list_platform_announcements(self) -> list[dict[str, Any]]:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.get(
+                f"{self.base_url}/rest/v1/platform_announcements",
+                headers=self.headers(),
+                params={
+                    "select": "id,title,body,created_at",
+                    "order": "created_at.desc",
+                    "limit": "100",
+                },
+            )
+        records = self.handle(response)
+        if not isinstance(records, list):
+            raise RepositoryError("Administrator announcements response is invalid")
+        return records
+
+    async def create_platform_announcement(
+        self,
+        user_id: str,
+        title: str,
+        body: str,
+    ) -> dict[str, Any]:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(
+                f"{self.base_url}/rest/v1/platform_announcements",
+                headers={**self.headers(), "Prefer": "return=representation"},
+                json={"created_by": user_id, "title": title, "body": body},
+            )
+        records = self.handle(response)
+        if not isinstance(records, list) or not records or not isinstance(records[0], dict):
+            raise RepositoryError("Administrator announcement response is invalid")
+        return records[0]
+
     async def is_active_session(self, session_id: str, user_id: str) -> bool:
         async with httpx.AsyncClient(timeout=10) as client:
             response = await client.post(

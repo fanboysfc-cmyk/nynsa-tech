@@ -108,6 +108,31 @@
             <button class="back-button" type="button" id="back-to-business">Back to business sign in</button>
           </form>
 
+          <form id="administrator-bootstrap-form" class="login-form" hidden>
+            <p class="bootstrap-window" id="admin-bootstrap-window" role="status">Checking the administrator setup window…</p>
+            <label>Administrator position
+              <select name="position" id="admin-bootstrap-position" required>
+                <option value="">Select an available position</option>
+              </select>
+            </label>
+            <label>Full name
+              <input name="display_name" autocomplete="name" required minlength="2" maxlength="120">
+            </label>
+            <label>Email address
+              <input name="email" type="email" autocomplete="email" required maxlength="254">
+            </label>
+            <label>Temporary password
+              <input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128">
+            </label>
+            <p class="form-help">Use at least 12 characters with uppercase, lowercase, a number and a symbol. You will change this password before entering the dashboard and must enroll an authenticator.</p>
+            <label>Administrator setup code
+              <input name="bootstrap_key" type="password" autocomplete="off" spellcheck="false" required minlength="32" maxlength="256">
+            </label>
+            <p class="form-help">The five positions can be claimed once. Setup closes permanently at the deadline. Four positions allocate 23.75% each; Marketing and Communications allocates 3%. The remaining 2% is unallocated.</p>
+            <button class="submit-button" type="submit">Create administrator account</button>
+            <button class="back-button" type="button" id="bootstrap-back">Back to administrator sign in</button>
+          </form>
+
           <form id="forgot-password-form" class="login-form" hidden>
             <label>Email address
               <input name="email" type="email" autocomplete="email" required maxlength="254" placeholder="you@nynsatech.com">
@@ -127,6 +152,7 @@
           </form>
 
           <button class="administrator-link" id="administrator-link" type="button">NYNSA Administrator sign in</button>
+          <button class="administrator-link" id="administrator-setup-link" type="button" hidden>Create a NYNSA administrator account</button>
 
           <div class="auth-links" id="auth-links">
             <button class="text-button" id="privacy-security" type="button">Privacy &amp; Security</button>
@@ -150,11 +176,12 @@
       </a>
       <nav class="workspace-nav" aria-label="Workspace">
         <button class="nav-button active" data-view="overview" type="button">Overview</button>
-        <button class="nav-button" data-view="workspaces" type="button">Workspaces</button>
-        <button class="nav-button" data-view="products" type="button">Products</button>
-        <button class="nav-button" data-view="billing" type="button">Billing</button>
-        <button class="nav-button" data-view="notifications" type="button">Notifications</button>
-        <button class="nav-button" data-view="account" type="button">Account</button>
+        <button class="nav-button" data-view="workspaces" data-business-only type="button">Workspaces</button>
+        <button class="nav-button" data-view="products" data-business-only type="button">Products</button>
+        <button class="nav-button" data-view="billing" data-business-only type="button">Billing</button>
+        <button class="nav-button" data-view="notifications" data-business-only type="button">Notifications</button>
+        <button class="nav-button" data-view="account" data-business-only type="button">Account</button>
+        <button class="nav-button" data-view="communications" id="admin-communications-nav" hidden type="button">Communications</button>
       </nav>
       <button class="signout-button" id="workspace-signout" type="button">Sign out</button>
     </aside>

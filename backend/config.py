@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     trusted_proxy_ips: str = ""
     groq_api_key: str = ""
     platform_admin_user_ids: str = ""
+    platform_admin_bootstrap_secret: str = ""
     backend_api_url: str = "http://127.0.0.1:8000"
     frontend_origin: str = "http://127.0.0.1:8000"
     supabase_database_url: str = ""

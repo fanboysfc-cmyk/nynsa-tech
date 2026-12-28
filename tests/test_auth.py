@@ -141,3 +141,60 @@ def test_totp_verification_requires_a_complete_auth_session(monkeypatch):
                 "198.51.100.5",
             )
         )
+
+
+def test_admin_user_creation_uses_server_auth_api_and_supports_rollback(monkeypatch):
+    calls = []
+    user_id = "20000000-0000-0000-0000-000000000009"
+
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, *, headers, json):
+            calls.append(("post", url, headers, json))
+            return FakeResponse(201, {
+                "id": user_id,
+                "email": "cto@example.com",
+            })
+
+        async def delete(self, url, *, headers):
+            calls.append(("delete", url, headers))
+            return FakeResponse(204)
+
+    monkeypatch.setattr("backend.auth.httpx.AsyncClient", lambda **kwargs: FakeClient())
+    auth = SupabaseAuthAdapter(
+        "https://database.example",
+        anon_key="publishable-key",
+        secret_key="server-secret",
+    )
+
+    created = asyncio.run(
+        auth.create_user(
+            "cto@example.com",
+            "TemporaryPassword1!",
+            "CTO Example",
+        )
+    )
+    asyncio.run(auth.delete_user(created))
+
+    assert created == user_id
+    assert calls[0][0:2] == (
+        "post",
+        "https://database.example/auth/v1/admin/users",
+    )
+    assert calls[0][2]["apikey"] == "server-secret"
+    assert calls[0][2]["Authorization"] == "Bearer server-secret"
+    assert calls[0][3] == {
+        "email": "cto@example.com",
+        "password": "TemporaryPassword1!",
+        "email_confirm": True,
+        "user_metadata": {"display_name": "CTO Example"},
+    }
+    assert calls[1][0:2] == (
+        "delete",
+        f"https://database.example/auth/v1/admin/users/{user_id}",
+    )

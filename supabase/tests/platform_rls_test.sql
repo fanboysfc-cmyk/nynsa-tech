@@ -6,7 +6,13 @@ insert into auth.users(id,email) values
   ('10000000-0000-0000-0000-000000000002','tenant-b@example.com'),
   ('10000000-0000-0000-0000-000000000003','manager-a@example.com'),
   ('10000000-0000-0000-0000-000000000004','staff-a@example.com'),
-  ('10000000-0000-0000-0000-000000000005','manager-b@example.com')
+  ('10000000-0000-0000-0000-000000000005','manager-b@example.com'),
+  ('10000000-0000-0000-0000-000000000006','cto-admin@example.com'),
+  ('10000000-0000-0000-0000-000000000007','cfo-admin@example.com'),
+  ('10000000-0000-0000-0000-000000000008','marketing-admin@example.com'),
+  ('10000000-0000-0000-0000-000000000009','ceo-admin@example.com'),
+  ('10000000-0000-0000-0000-000000000010','coo-admin@example.com'),
+  ('10000000-0000-0000-0000-000000000011','duplicate-seat@example.com')
 on conflict(id) do update set email=excluded.email;
 
 insert into nynsa.profiles(id,display_name,email_verified,disabled)
@@ -15,6 +21,26 @@ from auth.users
 where id between '10000000-0000-0000-0000-000000000001'::uuid
   and '10000000-0000-0000-0000-000000000005'::uuid
 on conflict(id) do update set disabled=false;
+
+insert into nynsa.profiles(
+  id, display_name, email_verified, disabled, must_change_password
+)
+select id, email, true, false, false
+from auth.users
+where id between '10000000-0000-0000-0000-000000000006'::uuid
+  and '10000000-0000-0000-0000-000000000010'::uuid
+on conflict(id) do update
+set disabled=false, must_change_password=false;
+
+insert into nynsa.platform_admins(user_id, position)
+values
+  ('10000000-0000-0000-0000-000000000006','CTO'),
+  ('10000000-0000-0000-0000-000000000007','CFO'),
+  ('10000000-0000-0000-0000-000000000008','Head of Marketing & Communications'),
+  ('10000000-0000-0000-0000-000000000009','CEO'),
+  ('10000000-0000-0000-0000-000000000010','COO')
+on conflict(user_id) do update
+set position=excluded.position, is_active=true;
 
 insert into nynsa.businesses(id,public_id,business_uid,display_name)
 values
@@ -37,6 +63,17 @@ select
 from nynsa.businesses b
 where b.business_uid in ('1111000001','2222000001')
 on conflict(business_id) do update set state='ACTIVE';
+
+insert into nynsa.invoices(
+  business_id, subscription_id, invoice_number, amount, currency, status
+)
+values
+  ('20000000-0000-0000-0000-000000000001','40000000-0000-0000-0000-000000000001','RLS-REV-GHS-PAID',1000,'GHS','SUCCESSFUL'),
+  ('20000000-0000-0000-0000-000000000001','40000000-0000-0000-0000-000000000001','RLS-REV-USD-PAID',200,'USD','SUCCESSFUL'),
+  ('20000000-0000-0000-0000-000000000001','40000000-0000-0000-0000-000000000001','RLS-REV-GHS-REVERSED',500,'GHS','REVERSED'),
+  ('20000000-0000-0000-0000-000000000001','40000000-0000-0000-0000-000000000001','RLS-REV-USD-REFUNDED',200,'USD','REFUNDED')
+on conflict(invoice_number) do update
+set amount=excluded.amount, currency=excluded.currency, status=excluded.status;
 
 insert into nynsa.branches(id,business_id,name,status,is_head_office)
 values
@@ -73,6 +110,41 @@ select has_table('nynsa','branches','branch table exists');
 select has_table('nynsa','branch_assignments','branch assignments table exists');
 select has_table('nynsa','session_activity','session activity table exists');
 select has_table('nynsa','auth_signin_attempts','sign-in attempt table exists');
+select has_table('nynsa','platform_admin_positions','administrator positions table exists');
+select has_table('nynsa','platform_admin_bootstrap','administrator bootstrap state exists');
+select has_table('nynsa','platform_announcements','administrator announcement drafts exist');
+select is(
+  (select sum(revenue_share_bps)::int from nynsa.platform_admin_positions),
+  9800,
+  'administrator allocations preserve the stated 2 percent company remainder'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_positions where revenue_share_bps=2375),
+  4,
+  'the four chief positions each receive 23.75 percent'
+);
+select is(
+  (select revenue_share_bps::int
+   from nynsa.platform_admin_positions
+   where position='Head of Marketing & Communications'),
+  300,
+  'Marketing and Communications receives 3 percent'
+);
+select is(
+  (select count(*)::int
+   from pg_constraint
+   where conrelid='nynsa.platform_admins'::regclass
+     and conname='platform_admins_one_per_position'),
+  1,
+  'the database enforces one administrator per position'
+);
+select throws_ok(
+  $$insert into nynsa.platform_admins(user_id,position)
+    values('10000000-0000-0000-0000-000000000011','CTO')$$,
+  '23505',
+  'duplicate key value violates unique constraint "platform_admins_one_per_position"',
+  'the database rejects a second administrator for the same position'
+);
 select ok(has_schema_privilege('service_role','nynsa','USAGE'),'server role can invoke the platform API schema');
 select ok(
   has_table_privilege('service_role','nynsa.products','SELECT'),
@@ -117,7 +189,7 @@ select is((
   select count(*)::int
   from pg_class c join pg_namespace n on n.oid=c.relnamespace
   where n.nspname='nynsa' and c.relkind='r' and c.relrowsecurity
-), 23, 'all platform tables enable RLS');
+), 26, 'all platform tables enable RLS');
 select is_empty(
   $$
   select 1 from information_schema.role_table_grants
@@ -215,6 +287,180 @@ select is(
   1,
   'second business owner sees only their own branch'
 );
+
+select set_config(
+  'request.jwt.claims',
+  '{"sub":"10000000-0000-0000-0000-000000000006","role":"authenticated","aal":"aal2"}',
+  true
+);
+select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000006',true);
+select is((select count(*)::int from nynsa.platform_admins),1,
+  'CTO can read only the CTO administrator record');
+select is(
+  (select count(*)::int from nynsa.platform_admins
+   where user_id='10000000-0000-0000-0000-000000000007'),
+  0,
+  'CTO cannot read the CFO administrator record'
+);
+select ok(nynsa.has_platform_position('CTO'),'CTO role check succeeds for the CTO session');
+select ok(not nynsa.has_platform_position('CFO'),'CTO cannot satisfy the CFO role check');
+select is(
+  nynsa.platform_admin_dashboard_summary()->>'position',
+  'CTO',
+  'CTO dashboard is bound to the authenticated administrator position'
+);
+select is(
+  (nynsa.platform_admin_dashboard_summary()->'metrics'->>'sign_in_failures_24h')::int >= 0,
+  true,
+  'CTO dashboard exposes a nonnegative aggregate sign-in metric without account identities'
+);
+select is(
+  (nynsa.platform_admin_dashboard_summary()->'revenue'->0->>'total_collected')::numeric,
+  1000::numeric,
+  'revenue excludes refunded and reversed invoices'
+);
+select is(
+  (nynsa.platform_admin_dashboard_summary()->'revenue'->0->>'my_allocation')::numeric,
+  237.50::numeric,
+  'CTO dashboard calculates 23.75 percent of GHS invoice revenue'
+);
+select is(
+  (nynsa.platform_admin_dashboard_summary()->'revenue'->0->>'company_reserve')::numeric,
+  20.00::numeric,
+  'CTO dashboard keeps the remaining 2 percent unallocated'
+);
+select is(
+  jsonb_array_length(nynsa.platform_admin_dashboard_summary()->'revenue'),
+  2,
+  'revenue is grouped by currency instead of being converted or combined'
+);
+select throws_ok(
+  $$insert into nynsa.platform_announcements(created_by,title,body)
+    values('10000000-0000-0000-0000-000000000006','Unauthorized draft','Not allowed')$$,
+  '42501',
+  'new row violates row-level security policy for table "platform_announcements"',
+  'CTO cannot create Marketing announcement drafts'
+);
+
+select set_config(
+  'request.jwt.claims',
+  '{"sub":"10000000-0000-0000-0000-000000000008","role":"authenticated","aal":"aal2"}',
+  true
+);
+select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000008',true);
+select lives_ok(
+  $$insert into nynsa.platform_announcements(created_by,title,body)
+    values('10000000-0000-0000-0000-000000000008','Service update','A planned platform update.')$$,
+  'Marketing can save a private announcement draft'
+);
+select is(
+  (select count(*)::int from nynsa.platform_announcements),
+  1,
+  'Marketing can read its own announcement draft'
+);
+select is(
+  nynsa.platform_admin_dashboard_summary()->>'position',
+  'Head of Marketing & Communications',
+  'Marketing receives its dedicated administrator dashboard'
+);
+select is(
+  (nynsa.platform_admin_dashboard_summary()->'revenue'->0->>'my_allocation')::numeric,
+  30.00::numeric,
+  'Marketing dashboard calculates 3 percent of GHS invoice revenue'
+);
+
+select set_config(
+  'request.jwt.claims',
+  '{"sub":"10000000-0000-0000-0000-000000000007","role":"authenticated","aal":"aal2"}',
+  true
+);
+select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000007',true);
+select is(
+  (select count(*)::int from nynsa.platform_announcements),
+  0,
+  'CFO cannot read Marketing announcement drafts'
+);
+select is((select count(*)::int from nynsa.platform_admins),1,
+  'CFO can read only the CFO administrator record');
+select is(
+  nynsa.platform_admin_dashboard_summary()->>'position',
+  'CFO',
+  'CFO receives a position-specific dashboard'
+);
+select is(
+  (nynsa.platform_admin_dashboard_summary()->'metrics'->>'invoices_successful')::int,
+  2,
+  'CFO sees only the successful invoice aggregate'
+);
+
+select set_config(
+  'request.jwt.claims',
+  '{"sub":"10000000-0000-0000-0000-000000000009","role":"authenticated","aal":"aal2"}',
+  true
+);
+select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000009',true);
+select is(
+  nynsa.platform_admin_dashboard_summary()->>'position',
+  'CEO',
+  'CEO receives a position-specific dashboard'
+);
+select is(
+  (nynsa.platform_admin_dashboard_summary()->'metrics'->>'businesses_active')::int,
+  2,
+  'CEO dashboard exposes aggregate business health'
+);
+
+select set_config(
+  'request.jwt.claims',
+  '{"sub":"10000000-0000-0000-0000-000000000010","role":"authenticated","aal":"aal2"}',
+  true
+);
+select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000010',true);
+select is(
+  nynsa.platform_admin_dashboard_summary()->>'position',
+  'COO',
+  'COO receives a position-specific dashboard'
+);
+select is(
+  (nynsa.platform_admin_dashboard_summary()->'metrics'->>'applications_submitted')::int,
+  0,
+  'COO dashboard exposes operational application aggregates'
+);
+
+reset role;
+delete from nynsa.platform_admins
+where user_id in (
+  '10000000-0000-0000-0000-000000000009',
+  '10000000-0000-0000-0000-000000000010'
+);
+update nynsa.platform_admin_bootstrap
+set closed_at=null,
+    started_at=transaction_timestamp() - interval '25 hours',
+    expires_at=transaction_timestamp() - interval '1 hour'
+where singleton;
+set local role service_role;
+select set_config('request.jwt.claims','{"role":"service_role"}',true);
+select set_config('request.jwt.claim.role','service_role',true);
+select is(
+  nynsa.platform_admin_bootstrap_status()->>'state',
+  'LOCKED',
+  'bootstrap status reports locked after the database deadline'
+);
+select is(
+  nynsa.register_platform_admin(
+    '10000000-0000-0000-0000-000000000009',
+    'other-admin@example.com',
+    'Other Admin',
+    'CEO',
+    '203.0.113.1'::inet,
+    'test',
+    'account-hash',
+    'ip-hash'
+  )->>'code',
+  'BOOTSTRAP_LOCKED',
+  'the database refuses administrator creation after the 24-hour deadline'
+);
+reset role;
 
 select * from finish();
 rollback;

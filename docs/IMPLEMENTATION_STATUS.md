@@ -6,6 +6,10 @@
 - Staff sign-in does not ask for a Business UID; owners and managers must provide it. Server-side membership checks reject ambiguous same-name businesses.
 - JWT verification, business/branch membership checks, MFA enforcement for owners, managers and administrators, session refresh/logout, password recovery, and forced password-change handling.
 - First-time TOTP setup has a restricted API flow and accessible enrollment screen deployed in commit `371cee1`; the setup token does not establish a workspace session, which is only issued after verified MFA and context refresh.
+- A five-seat NYNSA administrator bootstrap and role-specific dashboard implementation is now in the repository. The database enforces one CEO, CTO, COO, CFO, and Head of Marketing and Communications seat, and permanently rejects registration after its 24-hour deadline.
+- Administrator dashboards use an authenticated, MFA-checked database summary function. Administrator records and Marketing announcement drafts are self-scoped under RLS; dashboards expose only their position's aggregate metrics and their own revenue allocation.
+- Revenue allocations use successful subscription invoices only, remain grouped by currency, and show the stated 2% unallocated remainder. Figures are indicative allocations, not payouts or legal equity.
+- Marketing and Communications can save private announcement drafts; drafts are not sent or published.
 - Per-request session/profile checks and user-token PostgREST repositories so database reads remain subject to RLS.
 - Additive PostgreSQL migrations for 10-digit business UIDs, Head Office branches, branch assignments, role checks, session activity, sign-in throttling, and audit events, applied to the new NYNSA Supabase project.
 - A 27-assertion pgTAP suite for business and branch visibility, membership visibility, and selected table grants, executed against the linked project through Supabase's SQL query API.
@@ -16,7 +20,7 @@ These are repository implementations, not proof of a verified production deploym
 
 ## Incomplete product workflows
 
-- NYNSA administrator dashboards and position-specific actions are not implemented; the UI still identifies the workspace as unavailable.
+- The five NYNSA administrator dashboards are implemented in this branch but are not live until the migration is applied and the API/frontend are deployed.
 - Company setup, branch creation/closure, branch transfers, owner/manager staff provisioning, temporary passwords, optional staff email, and CSV onboarding are not complete.
 - Authenticator recovery and identity-checked account recovery are not complete. The first-time TOTP setup flow is deployed, but no administrator account has been bootstrapped.
 - Permission overrides are stored in the schema but are not yet incorporated into the database permission evaluator.
@@ -25,15 +29,18 @@ These are repository implementations, not proof of a verified production deploym
 
 ## Verification and deployment status
 
-- Latest local checks: Python compilation and 41 Python tests passed; `npm run build`, JavaScript syntax validation, and `git diff --check` passed.
+- Latest local checks: 47 Python tests passed; `npm run build`, JavaScript syntax validation, and `git diff --check` passed.
+- Docker Desktop's Linux engine pipe was unavailable, so `supabase test db` could not connect to local PostgreSQL. As a workaround, the new migration and expanded 60-assertion pgTAP suite passed against the linked Supabase database inside a single `BEGIN`/`ROLLBACK` transaction; the migration was not applied or persisted.
+- The administrator bootstrap migration has not been applied. Its 24-hour deadline begins when it is applied, so apply it only after the API and required Render secret are ready. No administrator accounts have been created by this feature.
+- `PLATFORM_ADMIN_BOOTSTRAP_SECRET` must be set to a strong, private value in Render; it is never embedded in the frontend. Until configured, the account-creation screen remains disabled.
 - GitHub Actions workflow `52153341600` passed on commit `371cee1`: backend tests, frontend build/syntax checks, and Docker-backed local Supabase migration/RLS tests all succeeded.
 - Created and linked Supabase project `nxzubwvjwetlbhzrdkbo` (`nynsa-tech-platform`, Frankfurt, free nano tier). All four NYNSA migrations are recorded remotely. The PostgREST readiness query returned HTTP 200 after exposing `nynsa` and granting the server role read access only to the global product catalog.
-- The pgTAP script returned plan `1..27` through `supabase db query --linked --file`. The standard `supabase test db --linked` command remains Docker-dependent. Whole-project lint reports an error in Supabase's built-in `extensions.domain_type_is`; the NYNSA-owned functions had no findings in that lint result. A schema-filtered lint attempt could not establish its temporary database connection.
+- The original pgTAP script returned plan `1..27` through `supabase db query --linked --file`. The expanded administrator/RLS suite returned plan `1..60` and passed in the rollback-only transaction described above. The standard `supabase test db --linked` command remains Docker-dependent. Whole-project lint reports an error in Supabase's built-in `extensions.domain_type_is`; the NYNSA-owned functions had no findings in that lint result. A schema-filtered lint attempt could not establish its temporary database connection.
 - The new project is on the free nano tier; it may pause after inactivity and has no automatic backups. Do not treat it as a production database for major businesses.
 - Production frontend is deployed at https://nynsa-tech-platform.vercel.app. Its `/api/*` rewrite reaches Render.
 - Render service `nynsa-tech-api` is configured with the new project's publishable and server-only API keys and deployed from commit `371cee1`. `/health` and `/api/v1/ready` both return HTTP 200; the readiness response confirms the database is reachable.
 - Supabase legacy `anon` and `service_role` keys remain enabled pending approval to deactivate them. The Render service now uses the new key types; no Supabase key is configured in Vercel.
-- Custom SMTP is not configured, so recovery/invitation email delivery is not production-ready. Account provisioning and first-user setup are also incomplete.
+- Custom SMTP is not configured, so recovery/invitation email delivery is not production-ready. The new administrator bootstrap remains inactive until its Render secret and database migration are configured.
 - The deployed Render and Supabase services remain on free tiers, and Vercel is on Hobby. No paid-plan upgrade was made.
 
 Do not treat the platform as production-ready until the incomplete workflows are implemented and the database migration and tenant-isolation tests pass against a verified test environment.
