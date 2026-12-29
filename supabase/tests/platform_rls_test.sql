@@ -159,6 +159,16 @@ select is(
 reset role;
 select has_column('nynsa','businesses','business_uid','business UID is persisted as text');
 select has_column('nynsa','memberships','staff_id','staff ID is persisted as text');
+select has_column('nynsa','profiles','username','global username is stored outside Auth metadata');
+select ok(
+  has_index('nynsa','profiles','profiles_username_ci_unique'),
+  'usernames have a case-insensitive unique index'
+);
+select ok(
+  has_function_privilege('service_role','nynsa.resolve_username_email(text)','EXECUTE')
+  and not has_function_privilege('authenticated','nynsa.resolve_username_email(text)','EXECUTE'),
+  'only the server role can resolve usernames to Auth email addresses'
+);
 select has_column('nynsa','audit_events','branch_id','audit events are branch-scoped');
 select ok(exists (
   select 1 from pg_policies
@@ -447,10 +457,11 @@ select is(
   'bootstrap status reports locked after the database deadline'
 );
 select is(
-  nynsa.register_platform_admin(
+  nynsa.register_platform_admin_with_username(
     '10000000-0000-0000-0000-000000000009',
     'other-admin@example.com',
     'Other Admin',
+    'other-ceo',
     'CEO',
     '203.0.113.1'::inet,
     'test',

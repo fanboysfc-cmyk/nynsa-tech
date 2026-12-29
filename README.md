@@ -41,10 +41,24 @@ query API. `supabase test db` still needs Docker to run its `pg_prove` container
 on this workstation. Never use the service key for tenant data reads: API
 repositories use the caller's access token so PostgreSQL RLS applies.
 
-At business sign-in, owners and managers provide the Business UID; staff do
-not. Staff can use their business name and Staff ID or email. The API still
-checks the authenticated account's active membership and branch role, and
-refuses ambiguous matches.
+Users sign in with a unique username and password. Supabase continues to manage
+passwords; the API resolves usernames to Auth identities through a server-only
+database function, then checks the account and assigned access context before
+issuing a session. If an account has multiple business roles, the user selects
+one after authenticating. Public sign-up remains disabled. Administrator
+bootstrap and business invitations assign usernames; existing accounts receive
+non-email-derived recovery handles from the username migration.
+
+Forgot-username recovery verifies control of the registered email with a
+Supabase one-time code or magic link. The frontend consumes magic-link tokens
+without storing them and asks the API to revoke the temporary Auth session
+before revealing the username. Password recovery remains a separate email-link
+flow. Actual email delivery depends on the configured Supabase SMTP provider
+and its email template; it must be tested with a real account.
+
+The username schema migration and frontend/API changes are not yet deployed to
+the live services. Until the migration is applied and both services are
+redeployed, the production sign-in page continues to use the previous flow.
 
 The local Supabase configuration exposes the `nynsa` schema and disables
 public sign-up. With Docker running, validate database changes using:

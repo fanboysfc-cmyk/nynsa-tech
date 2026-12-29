@@ -143,7 +143,7 @@ class SupabasePlatformRepository(SupabaseRepository):
     async def register_platform_admin(self, payload: dict[str, Any]) -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=15) as client:
             response = await client.post(
-                f"{self.base_url}/rest/v1/rpc/register_platform_admin",
+                f"{self.base_url}/rest/v1/rpc/register_platform_admin_with_username",
                 headers=self.privileged_headers(),
                 json=payload,
             )
@@ -151,6 +151,26 @@ class SupabasePlatformRepository(SupabaseRepository):
         if not isinstance(result, dict):
             raise RepositoryError("Administrator registration response is invalid")
         return result
+
+    async def resolve_username_email(self, username: str) -> str | None:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(
+                f"{self.base_url}/rest/v1/rpc/resolve_username_email",
+                headers=self.privileged_headers(),
+                json={"p_username": username},
+            )
+        result = self.handle(response)
+        return result if isinstance(result, str) and result else None
+
+    async def get_username_for_user(self, user_id: str) -> str | None:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(
+                f"{self.base_url}/rest/v1/rpc/username_for_user",
+                headers=self.privileged_headers(),
+                json={"p_user_id": user_id},
+            )
+        result = self.handle(response)
+        return result if isinstance(result, str) and result else None
 
     async def get_platform_admin_dashboard(self) -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=10) as client:

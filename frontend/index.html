@@ -40,73 +40,41 @@
         </header>
 
         <div class="auth-content">
-          <p class="auth-context" id="auth-eyebrow">Business access</p>
-          <h2 id="auth-heading">Sign in to your business.</h2>
-          <p class="auth-lede" id="auth-description">Owners and managers enter their Business UID. Staff can sign in with their business name and Staff ID or email.</p>
+          <p class="auth-context" id="auth-eyebrow">ENGINEERING WHAT'S NEXT</p>
+          <h2 id="auth-heading">Welcome back</h2>
+          <p class="auth-lede" id="auth-description">Sign in to your NYNSA TECH account.</p>
           <p class="auth-message" id="auth-message" role="alert" hidden></p>
 
-          <form id="business-form" class="login-form" method="post">
-            <label id="business-uid-field" hidden>Business UID
-              <input name="business_id" inputmode="numeric" pattern="[0-9]{10}" autocomplete="off" minlength="10" maxlength="10" placeholder="10-digit business UID" disabled>
-            </label>
-            <label>Registered business name
-              <input name="business_name" required maxlength="160" autocomplete="organization" placeholder="Name registered with NYNSA TECH">
-            </label>
-            <label>Your role
-              <select name="position" id="business-role" required>
-                <option value="">Select your role</option>
-                <option value="owner">Owner</option>
-                <option value="manager">Manager</option>
-                <option value="staff">Staff</option>
-              </select>
-            </label>
-            <label>Email address or Staff ID
-              <input name="login_id" autocomplete="username" required maxlength="254" placeholder="Email address or Staff ID">
+          <form id="username-login-form" class="login-form" method="post">
+            <label>Username
+              <input name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z][A-Za-z0-9._-]{2,31}" placeholder="Enter your username">
             </label>
             <label>Password
               <span class="password-field">
                 <input name="password" type="password" autocomplete="current-password" required minlength="8" maxlength="128" placeholder="Enter password">
-                <button class="password-toggle" type="button" data-password-target="business-form" aria-label="Show password">Show</button>
+                <button class="password-toggle" type="button" data-password-target="username-login-form" aria-label="Show password">Show</button>
               </span>
+            </label>
+            <label id="login-context-field" hidden>Business and role
+              <select name="context" id="login-context" disabled>
+                <option value="">Select your workspace</option>
+              </select>
             </label>
             <label class="mfa-field" hidden>Authenticator code
               <input name="mfa_code" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code">
             </label>
             <div class="form-actions">
-              <button class="text-button" id="business-recovery" type="button">Forgot password?</button>
+              <button class="text-button" id="account-recovery-link" type="button">Forgot username or password?</button>
             </div>
-            <button class="submit-button" type="submit">Continue to business</button>
+            <button class="submit-button" type="submit">Sign in</button>
           </form>
 
-          <form id="administrator-form" class="login-form" method="post" hidden>
-            <label>Administrator email
-              <input name="email" type="email" autocomplete="email" required maxlength="254">
-            </label>
-            <label>Assigned position
-              <select name="position" required>
-                <option value="">Select position</option>
-                <option>CEO</option>
-                <option>COO</option>
-                <option>CTO</option>
-                <option>CFO</option>
-                <option>Head of Marketing &amp; Communications</option>
-              </select>
-            </label>
-            <label>Password
-              <span class="password-field">
-                <input name="password" type="password" autocomplete="current-password" required minlength="8" maxlength="128" placeholder="Enter password">
-                <button class="password-toggle" type="button" data-password-target="administrator-form" aria-label="Show password">Show</button>
-              </span>
-            </label>
-            <label class="mfa-field" hidden>Authenticator code
-              <input name="mfa_code" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code">
-            </label>
-            <div class="form-actions">
-              <button class="text-button" id="admin-recovery" type="button">Forgot password?</button>
-            </div>
-            <button class="submit-button" type="submit">Sign in as administrator</button>
-            <button class="back-button" type="button" id="back-to-business">Back to business sign in</button>
-          </form>
+          <section id="recovery-choice" class="login-form" hidden>
+            <p class="auth-lede">Choose how you want to recover your account.</p>
+            <button class="submit-button" id="forgot-username-button" type="button">Forgot username</button>
+            <button class="submit-button" id="forgot-password-button" type="button">Forgot password</button>
+            <button class="back-button" type="button" data-back-signin>Back to sign in</button>
+          </section>
 
           <form id="forgot-password-form" class="login-form" method="post" hidden>
             <label>Email address
@@ -114,6 +82,17 @@
             </label>
             <button class="submit-button" type="submit">Send reset instructions</button>
             <button class="back-button" type="button" id="forgot-back">Back to sign in</button>
+          </form>
+
+          <form id="forgot-username-form" class="login-form" method="post" hidden>
+            <label>Registered email address
+              <input name="email" type="email" autocomplete="email" required maxlength="254">
+            </label>
+            <label id="username-recovery-code-field" hidden>Verification code
+              <input name="code" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" autocomplete="one-time-code" disabled>
+            </label>
+            <button class="submit-button" type="submit">Send verification email</button>
+            <button class="back-button" type="button" data-back-signin>Back to sign in</button>
           </form>
 
           <form id="password-change-form" class="login-form" method="post" hidden>
@@ -126,8 +105,8 @@
             <button class="submit-button" type="submit">Save new password</button>
           </form>
 
-          <button class="administrator-link" id="administrator-link" type="button">NYNSA Administrator sign in</button>
-          <a class="administrator-link" id="administrator-setup-link" href="/admin-setup.html" hidden>First-time administrator setup (invited administrators only)</a>
+          <a class="administrator-link" id="administrator-setup-link" href="/admin-setup.html">First-time administrator setup (invited administrators only)</a>
+          <p class="auth-lede" id="contact-admin-note">New to NYNSA TECH? Contact your administrator.</p>
 
           <div class="auth-links" id="auth-links">
             <button class="text-button" id="privacy-security" type="button">Privacy &amp; Security</button>

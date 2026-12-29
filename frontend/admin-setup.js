@@ -83,6 +83,7 @@ form.addEventListener("submit", async (event) => {
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({
         email: values.email,
+        username: values.username,
         display_name: values.display_name,
         position: values.position,
         password: values.password,

@@ -227,6 +227,51 @@ class SupabaseAuthAdapter(AuthProvider):
             )
             raise AuthenticationError("Password recovery is unavailable.")
 
+    async def send_email_otp(
+        self,
+        email: str,
+        client_ip: str,
+        redirect_to: str,
+    ) -> bool:
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.post(
+                f"{self.issuer}/otp",
+                headers=self._headers(client_ip=client_ip),
+                params={"redirect_to": redirect_to},
+                json={"email": email, "create_user": False},
+            )
+        if response.status_code < 400:
+            return True
+        if response.status_code in (400, 404, 422, 429):
+            return False
+        logger.warning(
+            "Supabase Auth rejected username recovery (status=%s)",
+            response.status_code,
+        )
+        raise AuthenticationError("Username recovery is unavailable.")
+
+    async def verify_email_otp(
+        self,
+        email: str,
+        code: str,
+        client_ip: str,
+    ) -> dict[str, Any]:
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.post(
+                f"{self.issuer}/verify",
+                headers=self._headers(client_ip=client_ip),
+                json={"email": email, "token": code, "type": "email"},
+            )
+        if response.status_code >= 400:
+            raise AuthenticationError("The verification code is invalid or expired.")
+        try:
+            session = response.json()
+        except ValueError as exc:
+            raise AuthenticationError("The verification response is invalid.") from exc
+        if not isinstance(session, dict) or not session.get("access_token"):
+            raise AuthenticationError("The verification response is invalid.")
+        return session
+
     async def update_password(
         self,
         access_token: str,

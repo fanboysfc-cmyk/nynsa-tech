@@ -428,10 +428,11 @@ def test_missing_business_context_is_denied():
 
 def test_supabase_auth_routes_fail_safely_when_not_configured():
     login = client.post("/api/v1/auth/login", json={
-        "email": "login@example.com",
+        "username": "login.user",
         "password": "StrongPass1!",
     })
-    assert login.status_code == 403
+    assert login.status_code == 503
+    assert login.json()["error"]["code"] == "SUPABASE_NOT_CONFIGURED"
 
     signup = client.post("/api/v1/auth/signup", json={
         "email": "signup@example.com",
@@ -462,6 +463,151 @@ def test_supabase_auth_routes_fail_safely_when_not_configured():
         "position": "owner",
     })
     assert refresh.status_code == 503
+
+
+def test_username_login_requires_authenticated_context_selection(monkeypatch):
+    user_id = "20000000-0000-0000-0000-000000000033"
+    monkeypatch.setattr(settings, "supabase_url", "https://database.example")
+    monkeypatch.setattr(settings, "supabase_anon_key", "test-publishable")
+    monkeypatch.setattr(settings, "supabase_secret_key", "test-secret")
+    monkeypatch.setattr(platform_app, "request_ip", lambda request: "203.0.113.8")
+
+    class FakeRepository:
+        async def resolve_username_email(self, username):
+            assert username == "sam.staff"
+            return "sam@example.com"
+
+        async def get_profile(self):
+            return {"id": user_id, "disabled": False}
+
+        async def get_platform_admin(self, subject):
+            return None
+
+        async def list_memberships(self):
+            return [
+                {
+                    "status": "ACTIVE",
+                    "role_key": "owner",
+                    "business": {
+                        "business_uid": "0001000001",
+                        "display_name": "Alpha Shop",
+                        "status": "ACTIVE",
+                    },
+                },
+                {
+                    "status": "ACTIVE",
+                    "role_key": "staff",
+                    "business": {
+                        "business_uid": "0002000002",
+                        "display_name": "Beta Shop",
+                        "status": "ACTIVE",
+                    },
+                    "branch_assignments": [
+                        {
+                            "role_key": "manager",
+                            "status": "ACTIVE",
+                            "branch": {"status": "ACTIVE"},
+                        }
+                    ],
+                },
+            ]
+
+    async def no_rate_limit(*args):
+        return False
+
+    async def no_audit(*args, **kwargs):
+        return None
+
+    repository = FakeRepository()
+    monkeypatch.setattr(platform_app, "system_repository", lambda: repository)
+    monkeypatch.setattr(platform_app, "platform_repository", lambda authorization: repository)
+    monkeypatch.setattr(platform_app, "check_signin_rate_limit", no_rate_limit)
+    monkeypatch.setattr(platform_app, "record_auth_event", no_audit)
+    signouts = []
+
+    async def sign_in(email, password, client_ip):
+        assert (email, password) == ("sam@example.com", "StrongPass1!")
+        return {"access_token": "probe-session"}
+
+    async def verify(token, client_ip):
+        return {"sub": user_id}
+
+    async def sign_out(token, client_ip):
+        signouts.append(token)
+
+    delegated = []
+
+    async def business_login(payload, request):
+        delegated.append(payload)
+        return {"portal": "business", "access_token": "verified-session"}
+
+    monkeypatch.setattr(platform_app.supabase_auth, "sign_in_with_password", sign_in)
+    monkeypatch.setattr(platform_app.supabase_auth, "verify_access_token", verify)
+    monkeypatch.setattr(platform_app.supabase_auth, "sign_out_locally", sign_out)
+    monkeypatch.setattr(platform_app, "business_login", business_login)
+
+    options = client.post("/api/v1/auth/username/login", json={
+        "username": "sam.staff",
+        "password": "StrongPass1!",
+    })
+    assert options.status_code == 200
+    assert options.json()["context_required"] is True
+    assert {item["business_uid"] for item in options.json()["contexts"]} == {
+        "0001000001",
+        "0002000002",
+    }
+    assert "access_token" not in options.json()
+
+    selected = client.post("/api/v1/auth/username/login", json={
+        "username": "sam.staff",
+        "password": "StrongPass1!",
+        "business_uid": "0002000002",
+        "position": "manager",
+    })
+    assert selected.status_code == 200
+    assert selected.json()["portal"] == "business"
+    assert delegated[0].business_name == "Beta Shop"
+    assert delegated[0].position == "manager"
+    assert delegated[0].login_id == "sam@example.com"
+    assert len(signouts) == 2
+
+
+def test_username_magic_link_is_revoked_before_username_is_returned(monkeypatch):
+    user_id = "20000000-0000-0000-0000-000000000034"
+    monkeypatch.setattr(settings, "supabase_url", "https://database.example")
+    monkeypatch.setattr(settings, "supabase_anon_key", "test-publishable")
+    monkeypatch.setattr(settings, "supabase_secret_key", "test-secret")
+    monkeypatch.setattr(platform_app, "request_ip", lambda request: "203.0.113.8")
+    signed_out = []
+
+    class FakeRepository:
+        async def get_username_for_user(self, subject):
+            assert subject == user_id
+            return "legacy-user-123456"
+
+    async def verify(token, client_ip):
+        assert token == "temporary-authentication-token"
+        return {"sub": user_id, "email": "sam@example.com"}
+
+    async def sign_out(token, client_ip):
+        signed_out.append(token)
+
+    async def no_audit(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(platform_app, "system_repository", lambda: FakeRepository())
+    monkeypatch.setattr(platform_app.supabase_auth, "verify_access_token", verify)
+    monkeypatch.setattr(platform_app.supabase_auth, "sign_out_locally", sign_out)
+    monkeypatch.setattr(platform_app, "record_auth_event", no_audit)
+
+    response = client.post(
+        "/api/v1/auth/username/recover/verify-link",
+        json={"access_token": "temporary-authentication-token"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"username": "legacy-user-123456"}
+    assert signed_out == ["temporary-authentication-token"]
 
 
 def test_admin_without_verified_factor_receives_only_a_restricted_setup_token(monkeypatch):
@@ -918,12 +1064,11 @@ def test_login_page_contains_working_control_contract():
     javascript = Path("frontend/app.js").read_text(encoding="utf-8")
     stylesheet = Path("frontend/styles.css").read_text(encoding="utf-8")
     required_ids = [
-        "administrator-form",
-        "business-form",
-        "administrator-link",
+        "username-login-form",
+        "recovery-choice",
+        "forgot-username-form",
+        "account-recovery-link",
         "administrator-setup-link",
-        "admin-recovery",
-        "business-recovery",
         "privacy-security",
         "need-assistance",
         "support-dialog",
@@ -934,8 +1079,7 @@ def test_login_page_contains_working_control_contract():
         assert f'id="{element_id}"' in html
     assert "event.preventEvent" not in javascript
     assert 'grid-template-columns: 48% 52%' in Path("frontend/styles.css").read_text(encoding="utf-8")
-    assert 'id="administrator-form" class="login-form" method="post" hidden' in html
-    assert 'id="business-form" class="login-form" method="post">' in html
+    assert 'id="username-login-form" class="login-form" method="post">' in html
     assert 'id="forgot-password-form" class="login-form" method="post" hidden' in html
     assert 'id="password-change-form" class="login-form" method="post" hidden' in html
     assert 'id="recovery-form" method="post"' in html
@@ -961,6 +1105,7 @@ def test_admin_setup_page_explains_invitation_only_flow():
     javascript = Path("frontend/admin-setup.js").read_text(encoding="utf-8")
 
     assert 'id="admin-bootstrap-form" class="login-form" method="post"' in html
+    assert 'name="username" autocomplete="username"' in Path("frontend/admin-setup.html").read_text(encoding="utf-8")
     assert "This is not public registration." in html
     assert "NYNSA invited you directly" in html
     assert "One-time setup code provided by NYNSA" in html
@@ -1060,6 +1205,7 @@ def _configure_admin_bootstrap(monkeypatch, bootstrap_secret="test-bootstrap-sec
 def _admin_bootstrap_payload(**overrides):
     return {
         "email": " CTO@example.com ",
+        "username": "chief-tech",
         "display_name": "  Chief Technology Officer  ",
         "position": "CTO",
         "password": "TemporaryPassword1!",
@@ -1149,6 +1295,7 @@ def test_admin_bootstrap_creates_one_role_without_returning_a_session(monkeypatc
     )]
     assert registrations[0]["p_user_id"] == user_id
     assert registrations[0]["p_position"] == "CTO"
+    assert registrations[0]["p_username"] == "chief-tech"
     assert "p_password" not in registrations[0]
     assert "p_bootstrap_key" not in registrations[0]
     assert "access_token" not in response.json()

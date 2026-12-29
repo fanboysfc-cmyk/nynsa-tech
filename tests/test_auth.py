@@ -229,6 +229,76 @@ def test_password_recovery_accepts_auth_provider_success(monkeypatch):
     ) is None
 
 
+def test_username_recovery_uses_existing_email_account_without_creating_users(monkeypatch):
+    requests = []
+
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, *, headers, params, json):
+            requests.append((url, headers, params, json))
+            return FakeResponse(200)
+
+    monkeypatch.setattr("backend.auth.httpx.AsyncClient", lambda **kwargs: FakeClient())
+    auth = SupabaseAuthAdapter(
+        "https://database.example",
+        anon_key="publishable-key",
+        secret_key="server-secret",
+    )
+
+    assert asyncio.run(
+        auth.send_email_otp(
+            "person@example.com",
+            "198.51.100.5",
+            "https://nynsa-tech.example/",
+        )
+    ) is True
+
+    assert requests[0][0] == "https://database.example/auth/v1/otp"
+    assert requests[0][1]["Sb-Forwarded-For"] == "198.51.100.5"
+    assert requests[0][2] == {"redirect_to": "https://nynsa-tech.example/"}
+    assert requests[0][3] == {
+        "email": "person@example.com",
+        "create_user": False,
+    }
+
+
+def test_username_recovery_verifies_otp_and_returns_only_the_auth_session_for_server_use(monkeypatch):
+    requests = []
+
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, *, headers, json):
+            requests.append((url, json))
+            return FakeResponse(200, {"access_token": "temporary-token"})
+
+    monkeypatch.setattr("backend.auth.httpx.AsyncClient", lambda **kwargs: FakeClient())
+    auth = SupabaseAuthAdapter(
+        "https://database.example",
+        anon_key="publishable-key",
+        secret_key="server-secret",
+    )
+
+    result = asyncio.run(
+        auth.verify_email_otp("person@example.com", "123456", "198.51.100.5")
+    )
+
+    assert requests == [(
+        "https://database.example/auth/v1/verify",
+        {"email": "person@example.com", "token": "123456", "type": "email"},
+    )]
+    assert result == {"access_token": "temporary-token"}
+
+
 def test_admin_user_creation_uses_server_auth_api_and_supports_rollback(monkeypatch):
     calls = []
     user_id = "20000000-0000-0000-0000-000000000009"

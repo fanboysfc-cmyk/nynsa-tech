@@ -67,6 +67,40 @@ class RecoveryRequest(BaseModel):
     email: str = Field(min_length=3, max_length=254)
 
 
+class UsernameLoginRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=32)
+    password: str = Field(min_length=8, max_length=128)
+    business_uid: str | None = Field(default=None, pattern=r"^[0-9]{10}$")
+    position: str | None = Field(default=None, min_length=2, max_length=100)
+    mfa_code: str | None = Field(default=None, pattern=r"^[0-9]{6}$")
+
+    @model_validator(mode="after")
+    def normalize_username(self):
+        self.username = self.username.strip().lower()
+        if not re.fullmatch(r"[a-z][a-z0-9._-]{2,31}", self.username):
+            raise ValueError("Enter a valid username")
+        return self
+
+
+class UsernameRecoveryRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+    @model_validator(mode="after")
+    def normalize_email(self):
+        self.email = self.email.strip().lower()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", self.email):
+            raise ValueError("Enter a valid email address")
+        return self
+
+
+class UsernameRecoveryVerifyRequest(UsernameRecoveryRequest):
+    code: str = Field(pattern=r"^[0-9]{6}$")
+
+
+class UsernameRecoveryLinkRequest(BaseModel):
+    access_token: str = Field(min_length=20, max_length=8192)
+
+
 class RefreshRequest(BaseModel):
     refresh_token: str = Field(min_length=10, max_length=2048)
     portal: str = Field(pattern=r"^(business|administrator)$")
@@ -102,6 +136,7 @@ AdminPosition = Literal[
 
 class AdminBootstrapRequest(BaseModel):
     email: str = Field(min_length=3, max_length=254)
+    username: str = Field(min_length=3, max_length=32)
     display_name: str = Field(min_length=2, max_length=120)
     position: AdminPosition
     password: str = Field(min_length=12, max_length=128)
@@ -110,9 +145,12 @@ class AdminBootstrapRequest(BaseModel):
     @model_validator(mode="after")
     def validate_bootstrap_credentials(self):
         self.email = self.email.strip().lower()
+        self.username = self.username.strip().lower()
         self.display_name = " ".join(self.display_name.split())
         if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", self.email):
             raise ValueError("Enter a valid administrator email address")
+        if not re.fullmatch(r"[a-z][a-z0-9._-]{2,31}", self.username):
+            raise ValueError("Username must start with a letter and use 3-32 letters, numbers, dots, underscores or hyphens")
         if not (
             any(character.islower() for character in self.password)
             and any(character.isupper() for character in self.password)
@@ -166,8 +204,15 @@ class MfaEnrollmentRequired(Exception):
 class InvitationRequest(BaseModel):
     employee_name: str = Field(min_length=2, max_length=160)
     email: str = Field(min_length=3, max_length=254)
-    username: str = Field(min_length=2, max_length=100)
+    username: str = Field(min_length=3, max_length=32)
     role_key: str
+
+    @model_validator(mode="after")
+    def normalize_invitation(self):
+        self.username = self.username.strip().lower()
+        if not re.fullmatch(r"[a-z][a-z0-9._-]{2,31}", self.username):
+            raise ValueError("Enter a valid assigned username")
+        return self
 
 
 @asynccontextmanager
@@ -613,6 +658,45 @@ async def active_account_profile(repository: SupabasePlatformRepository) -> dict
     return profile
 
 
+def username_login_contexts(memberships: list[dict]) -> list[dict[str, str]]:
+    contexts: dict[tuple[str, str], dict[str, str]] = {}
+    for membership in memberships:
+        business = membership.get("business") or {}
+        business_uid = business.get("business_uid")
+        business_name = business.get("display_name")
+        if (
+            not business_uid
+            or not business_name
+            or normalized_label(business.get("status", "")) != "active"
+            or normalized_label(membership.get("status", "")) != "active"
+        ):
+            continue
+
+        roles = set()
+        if normalized_label(membership.get("role_key", "")) == "owner":
+            roles.add("owner")
+        else:
+            for assignment in membership.get("branch_assignments", []):
+                branch = assignment.get("branch") or {}
+                role = normalized_label(assignment.get("role_key", ""))
+                if (
+                    role
+                    and normalized_label(assignment.get("status", "")) == "active"
+                    and normalized_label(branch.get("status", "")) == "active"
+                ):
+                    roles.add(role)
+
+        for role in roles:
+            key = (str(business_uid), role)
+            contexts[key] = {
+                "business_uid": str(business_uid),
+                "position": role,
+                "business_name": str(business_name),
+                "label": f"{business_name} - {role.title()}",
+            }
+    return list(contexts.values())
+
+
 async def sign_out_unreleased_session(session: dict, client_ip: str) -> None:
     token = session.get("access_token")
     if not token:
@@ -701,11 +785,152 @@ async def auth_signup(payload: EmailPasswordRequest):
 
 
 @app.post("/api/v1/auth/login")
-async def auth_login(payload: EmailPasswordRequest):
-    raise PlatformError(
-        403,
-        "PORTAL_REQUIRED",
-        "Choose the business or NYNSA administrator sign-in.",
+async def auth_login(payload: UsernameLoginRequest, request: Request):
+    return await username_login(payload, request)
+
+
+@app.post("/api/v1/auth/username/login")
+async def username_login(payload: UsernameLoginRequest, request: Request):
+    if not settings.supabase_server_configured:
+        raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Sign-in is not configured.")
+
+    client_ip = request_ip(request)
+    username = payload.username
+    if await check_signin_rate_limit(request, username, client_ip):
+        await record_auth_event(
+            request,
+            username,
+            client_ip,
+            "REFUSED",
+            "authentication.username_sign_in_rate_limited",
+        )
+        raise PlatformError(401, "AUTH_INVALID", "Those details don’t match.")
+
+    probe_session: dict = {}
+    try:
+        email = await system_repository().resolve_username_email(username)
+        if not email:
+            await reject_login(
+                request,
+                username,
+                client_ip,
+                "authentication.username_sign_in_failed",
+            )
+        email = email.strip().lower()
+        if await check_signin_rate_limit(request, email, client_ip):
+            await record_auth_event(
+                request,
+                username,
+                client_ip,
+                "REFUSED",
+                "authentication.username_sign_in_rate_limited",
+            )
+            raise PlatformError(401, "AUTH_INVALID", "Those details don’t match.")
+
+        probe_session = await supabase_auth.sign_in_with_password(
+            email,
+            payload.password,
+            client_ip,
+        )
+        claims = await supabase_auth.verify_access_token(
+            probe_session["access_token"],
+            client_ip,
+        )
+        user_id = str(claims["sub"])
+        repository = platform_repository(f"Bearer {probe_session['access_token']}")
+        profile = await active_account_profile(repository)
+        if not profile:
+            await sign_out_unreleased_session(probe_session, client_ip)
+            return await reject_login(
+                request,
+                username,
+                client_ip,
+                "authentication.username_sign_in_failed",
+                actor_id=user_id,
+            )
+        admin = await repository.get_platform_admin(user_id)
+        contexts = [] if admin and admin.get("is_active") else username_login_contexts(
+            await repository.list_memberships()
+        )
+    except PlatformError:
+        await sign_out_unreleased_session(probe_session, client_ip)
+        raise
+    except AuthenticationError:
+        await sign_out_unreleased_session(probe_session, client_ip)
+        await reject_login(
+            request,
+            username,
+            client_ip,
+            "authentication.username_sign_in_failed",
+        )
+    except (RepositoryError, httpx.HTTPError) as exc:
+        await sign_out_unreleased_session(probe_session, client_ip)
+        raise PlatformError(
+            503,
+            "AUTHORIZATION_UNAVAILABLE",
+            "Account access could not be verified.",
+        ) from exc
+
+    await sign_out_unreleased_session(probe_session, client_ip)
+    if admin and admin.get("is_active"):
+        return await admin_login(
+            AdminLoginRequest(
+                email=email,
+                position=str(admin.get("position", "")),
+                password=payload.password,
+                mfa_code=payload.mfa_code,
+            ),
+            request,
+        )
+
+    if payload.business_uid or payload.position:
+        selected = next(
+            (
+                item for item in contexts
+                if item["business_uid"] == payload.business_uid
+                and item["position"] == normalized_label(payload.position or "")
+            ),
+            None,
+        )
+        if not selected:
+            await reject_login(
+                request,
+                username,
+                client_ip,
+                "authentication.username_sign_in_failed",
+                actor_id=user_id,
+            )
+    elif len(contexts) > 1:
+        await record_auth_event(
+            request,
+            username,
+            client_ip,
+            "REFUSED",
+            "authentication.username_context_selection_required",
+            actor_id=user_id,
+        )
+        return {"context_required": True, "contexts": contexts}
+    elif contexts:
+        selected = contexts[0]
+    else:
+        await reject_login(
+            request,
+            username,
+            client_ip,
+            "authentication.username_sign_in_failed",
+            actor_id=user_id,
+        )
+
+    return await business_login(
+        BusinessLoginRequest(
+            business_id=selected["business_uid"],
+            business_name=selected["business_name"],
+            position=selected["position"],
+            login_id=email,
+            password=payload.password,
+            mfa_code=payload.mfa_code,
+        ),
+        request,
     )
 
 
@@ -731,6 +956,169 @@ async def auth_recover(payload: RecoveryRequest, request: Request):
         "authentication.password_recovery_requested",
     )
     return {"message": "If the account exists, password reset instructions will be sent."}
+
+
+@app.post("/api/v1/auth/username/recover")
+async def username_recovery_start(payload: UsernameRecoveryRequest, request: Request):
+    if not settings.supabase_server_configured:
+        raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Username recovery is not configured.")
+    client_ip = request_ip(request)
+    if not await check_signin_rate_limit(request, payload.email, client_ip):
+        try:
+            recovery_redirect = (
+                f"{settings.recovery_frontend_origin.rstrip('/')}/"
+            )
+            sent = await supabase_auth.send_email_otp(
+                payload.email,
+                client_ip,
+                recovery_redirect,
+            )
+            await record_auth_event(
+                request,
+                payload.email,
+                client_ip,
+                "SUCCESS" if sent else "REFUSED",
+                "authentication.username_recovery_requested",
+            )
+        except (AuthenticationError, httpx.HTTPError) as exc:
+            raise PlatformError(
+                503,
+                "USERNAME_RECOVERY_UNAVAILABLE",
+                "Username recovery is unavailable right now.",
+            ) from exc
+    else:
+        await record_auth_event(
+            request,
+            payload.email,
+            client_ip,
+            "REFUSED",
+            "authentication.username_recovery_rate_limited",
+        )
+    return {
+        "message": "If that address is registered, check your email for a verification code or sign-in link."
+    }
+
+
+@app.post("/api/v1/auth/username/recover/verify")
+async def username_recovery_verify(
+    payload: UsernameRecoveryVerifyRequest,
+    request: Request,
+):
+    if not settings.supabase_server_configured:
+        raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Username recovery is not configured.")
+    client_ip = request_ip(request)
+    if await check_signin_rate_limit(request, payload.email, client_ip):
+        await record_auth_event(
+            request,
+            payload.email,
+            client_ip,
+            "REFUSED",
+            "authentication.username_recovery_rate_limited",
+        )
+        raise PlatformError(
+            401,
+            "USERNAME_RECOVERY_INVALID",
+            "That verification code is invalid or expired.",
+        )
+    session: dict = {}
+    try:
+        session = await supabase_auth.verify_email_otp(
+            payload.email,
+            payload.code,
+            client_ip,
+        )
+        claims = await supabase_auth.verify_access_token(
+            session["access_token"],
+            client_ip,
+        )
+        if normalized_label(str(claims.get("email", ""))) != normalized_label(payload.email):
+            raise AuthenticationError("The verification code is invalid or expired.")
+        username = await system_repository().get_username_for_user(str(claims["sub"]))
+        if not username:
+            raise AuthenticationError("The verification code is invalid or expired.")
+        await record_auth_event(
+            request,
+            payload.email,
+            client_ip,
+            "SUCCESS",
+            "authentication.username_recovery_completed",
+            actor_id=str(claims["sub"]),
+        )
+        return {"username": username}
+    except AuthenticationError as exc:
+        await record_auth_event(
+            request,
+            payload.email,
+            client_ip,
+            "FAILURE",
+            "authentication.username_recovery_failed",
+        )
+        raise PlatformError(
+            401,
+            "USERNAME_RECOVERY_INVALID",
+            "That verification code is invalid or expired.",
+        ) from exc
+    except (RepositoryError, httpx.HTTPError) as exc:
+        raise PlatformError(
+            503,
+            "USERNAME_RECOVERY_UNAVAILABLE",
+            "Username recovery is unavailable right now.",
+        ) from exc
+    finally:
+        await sign_out_unreleased_session(session, client_ip)
+
+
+@app.post("/api/v1/auth/username/recover/verify-link")
+async def username_recovery_verify_link(
+    payload: UsernameRecoveryLinkRequest,
+    request: Request,
+):
+    if not settings.supabase_server_configured:
+        raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Username recovery is not configured.")
+    client_ip = request_ip(request)
+    session = {"access_token": payload.access_token}
+    try:
+        claims = await supabase_auth.verify_access_token(payload.access_token, client_ip)
+        username = await system_repository().get_username_for_user(str(claims["sub"]))
+        if not username:
+            raise AuthenticationError("The verification link is invalid or expired.")
+        identifier = str(claims.get("email") or claims["sub"])
+        try:
+            await supabase_auth.sign_out_locally(payload.access_token, client_ip)
+        except (AuthenticationError, httpx.HTTPError) as exc:
+            logger.exception(
+                "Unable to revoke the temporary username-recovery Auth session",
+                extra={"user_id": str(claims["sub"])},
+            )
+            raise PlatformError(
+                503,
+                "USERNAME_RECOVERY_UNAVAILABLE",
+                "Username recovery is unavailable right now.",
+            ) from exc
+        session = {}
+        await record_auth_event(
+            request,
+            identifier,
+            client_ip,
+            "SUCCESS",
+            "authentication.username_recovery_completed",
+            actor_id=str(claims["sub"]),
+        )
+        return {"username": username}
+    except AuthenticationError as exc:
+        raise PlatformError(
+            401,
+            "USERNAME_RECOVERY_INVALID",
+            "That verification link is invalid or expired.",
+        ) from exc
+    except (RepositoryError, httpx.HTTPError) as exc:
+        raise PlatformError(
+            503,
+            "USERNAME_RECOVERY_UNAVAILABLE",
+            "Username recovery is unavailable right now.",
+        ) from exc
+    finally:
+        await sign_out_unreleased_session(session, client_ip)
 
 
 @app.post("/api/v1/auth/mfa/enroll")
@@ -1214,6 +1602,7 @@ async def admin_bootstrap(payload: AdminBootstrapRequest, request: Request):
             "p_user_id": user_id,
             "p_email": payload.email,
             "p_display_name": payload.display_name,
+            "p_username": payload.username,
             "p_position": payload.position,
             "p_source_ip": client_ip,
             "p_device": request.headers.get("user-agent", "")[:500],
@@ -1264,6 +1653,18 @@ async def admin_bootstrap(payload: AdminBootstrapRequest, request: Request):
                 409,
                 "ADMIN_POSITION_FILLED",
                 "That administrator position has already been assigned.",
+            )
+        if code == "USERNAME_TAKEN":
+            raise PlatformError(
+                409,
+                "ADMIN_USERNAME_TAKEN",
+                "That username is unavailable. Choose another.",
+            )
+        if code == "USERNAME_INVALID":
+            raise PlatformError(
+                422,
+                "ADMIN_USERNAME_INVALID",
+                "Enter a valid username.",
             )
         raise PlatformError(
             409,
