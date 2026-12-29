@@ -160,8 +160,10 @@ reset role;
 select has_column('nynsa','businesses','business_uid','business UID is persisted as text');
 select has_column('nynsa','memberships','staff_id','staff ID is persisted as text');
 select has_column('nynsa','profiles','username','global username is stored outside Auth metadata');
-select ok(
-  has_index('nynsa','profiles','profiles_username_ci_unique'),
+select has_index(
+  'nynsa',
+  'profiles',
+  'profiles_username_ci_unique',
   'usernames have a case-insensitive unique index'
 );
 select ok(
