@@ -143,6 +143,48 @@ def test_totp_verification_requires_a_complete_auth_session(monkeypatch):
         )
 
 
+@pytest.mark.parametrize("status_code", [400, 429, 500])
+def test_password_recovery_rejects_auth_provider_errors(monkeypatch, status_code):
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, *, headers, json):
+            assert url == "https://database.example/auth/v1/recover"
+            assert json == {"email": "admin@example.com"}
+            return FakeResponse(status_code)
+
+    monkeypatch.setattr("backend.auth.httpx.AsyncClient", lambda **kwargs: FakeClient())
+    auth = SupabaseAuthAdapter("https://database.example", secret_key="server-secret")
+
+    with pytest.raises(AuthenticationError, match="Password recovery is unavailable"):
+        asyncio.run(auth.recover_password("admin@example.com", "198.51.100.5"))
+
+
+def test_password_recovery_accepts_auth_provider_success(monkeypatch):
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, *, headers, json):
+            assert url == "https://database.example/auth/v1/recover"
+            assert json == {"email": "admin@example.com"}
+            return FakeResponse(200)
+
+    monkeypatch.setattr("backend.auth.httpx.AsyncClient", lambda **kwargs: FakeClient())
+    auth = SupabaseAuthAdapter("https://database.example", secret_key="server-secret")
+
+    assert asyncio.run(
+        auth.recover_password("admin@example.com", "198.51.100.5")
+    ) is None
+
+
 def test_admin_user_creation_uses_server_auth_api_and_supports_rollback(monkeypatch):
     calls = []
     user_id = "20000000-0000-0000-0000-000000000009"

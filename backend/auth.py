@@ -193,7 +193,7 @@ class SupabaseAuthAdapter(AuthProvider):
                 headers=self._headers(client_ip=client_ip),
                 json={"email": email},
             )
-        if response.status_code >= 500:
+        if not 200 <= response.status_code < 300:
             raise AuthenticationError("Password recovery is unavailable.")
 
     async def update_password(
