@@ -1,14 +1,16 @@
 import asyncio
 
+import httpx
 import pytest
 
 from backend.auth import AuthenticationError, SupabaseAuthAdapter
 
 
 class FakeResponse:
-    def __init__(self, status_code, body=None):
+    def __init__(self, status_code, body=None, headers=None):
         self.status_code = status_code
         self.body = body or {}
+        self.headers = headers or {}
 
     def json(self):
         return self.body
@@ -144,7 +146,7 @@ def test_totp_verification_requires_a_complete_auth_session(monkeypatch):
 
 
 @pytest.mark.parametrize("status_code", [400, 429, 500])
-def test_password_recovery_rejects_auth_provider_errors(monkeypatch, status_code):
+def test_password_recovery_rejects_auth_provider_errors(monkeypatch, status_code, caplog):
     class FakeClient:
         async def __aenter__(self):
             return self
@@ -156,7 +158,7 @@ def test_password_recovery_rejects_auth_provider_errors(monkeypatch, status_code
             assert url == "https://database.example/auth/v1/recover"
             assert params == {"redirect_to": "https://nynsa-tech.example/"}
             assert json == {"email": "admin@example.com"}
-            return FakeResponse(status_code)
+            return FakeResponse(status_code, headers={"x-request-id": "safe-request-id"})
 
     monkeypatch.setattr("backend.auth.httpx.AsyncClient", lambda **kwargs: FakeClient())
     auth = SupabaseAuthAdapter("https://database.example", secret_key="server-secret")
@@ -169,6 +171,36 @@ def test_password_recovery_rejects_auth_provider_errors(monkeypatch, status_code
                 "https://nynsa-tech.example/",
             )
         )
+    assert f"status={status_code}" in caplog.text
+    assert "request_id=safe-request-id" in caplog.text
+    assert "admin@example.com" not in caplog.text
+
+
+def test_password_recovery_reports_network_failure_without_logging_request_data(monkeypatch, caplog):
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, *, headers, params, json):
+            raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr("backend.auth.httpx.AsyncClient", lambda **kwargs: FakeClient())
+    auth = SupabaseAuthAdapter("https://database.example", secret_key="server-secret")
+
+    with pytest.raises(AuthenticationError, match="Password recovery is unavailable"):
+        asyncio.run(
+            auth.recover_password(
+                "admin@example.com",
+                "198.51.100.5",
+                "https://nynsa-tech.example/",
+            )
+        )
+    assert "ConnectError" in caplog.text
+    assert "admin@example.com" not in caplog.text
+    assert "198.51.100.5" not in caplog.text
 
 
 def test_password_recovery_accepts_auth_provider_success(monkeypatch):

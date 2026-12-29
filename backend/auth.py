@@ -1,4 +1,6 @@
 import asyncio
+import logging
+import re
 import time
 from ipaddress import ip_address
 from typing import Any
@@ -6,6 +8,9 @@ from typing import Any
 import httpx
 import jwt
 from jwt.exceptions import PyJWTError
+
+
+logger = logging.getLogger(__name__)
 
 
 class AuthenticationError(RuntimeError):
@@ -193,13 +198,33 @@ class SupabaseAuthAdapter(AuthProvider):
         if not self.supabase_url or not self.secret_key:
             raise AuthenticationError("Authentication is not configured.")
         async with httpx.AsyncClient(timeout=15) as client:
-            response = await client.post(
-                f"{self.issuer}/recover",
-                headers=self._headers(client_ip=client_ip),
-                params={"redirect_to": redirect_to},
-                json={"email": email},
-            )
+            try:
+                response = await client.post(
+                    f"{self.issuer}/recover",
+                    headers=self._headers(client_ip=client_ip),
+                    params={"redirect_to": redirect_to},
+                    json={"email": email},
+                )
+            except httpx.HTTPError as exc:
+                logger.warning(
+                    "Supabase Auth password recovery request failed (%s)",
+                    type(exc).__name__,
+                )
+                raise AuthenticationError(
+                    "Password recovery is unavailable."
+                ) from exc
         if not 200 <= response.status_code < 300:
+            request_id = (
+                response.headers.get("x-request-id")
+                or response.headers.get("sb-request-id")
+            )
+            if not request_id or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", request_id):
+                request_id = "unavailable"
+            logger.warning(
+                "Supabase Auth rejected password recovery (status=%s, request_id=%s)",
+                response.status_code,
+                request_id,
+            )
             raise AuthenticationError("Password recovery is unavailable.")
 
     async def update_password(
