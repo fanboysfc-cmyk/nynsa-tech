@@ -2,8 +2,10 @@
 
 ## Implemented in the repository
 
-- Business-first sign-in and a separate NYNSA administrator sign-in, both routed through the FastAPI API and Supabase Auth.
-- Staff sign-in does not ask for a Business UID; owners and managers must provide it. Server-side membership checks reject ambiguous same-name businesses.
+- A unified username/password sign-in backed by Supabase Auth. The API resolves usernames through a service-only database function; verified users select among their active business contexts when needed, and administrator role/position remain database-derived.
+- Username recovery verifies the registered email through Supabase OTP or magic-link delivery, reveals the username only after server-side token verification, and ends the temporary Auth session. Password recovery remains a separate verified email-link flow.
+- Administrator bootstrap collects an administrator-assigned username. Business invitation acceptance assigns the invitation username only if the Auth profile does not already have a global username; existing accounts receive deterministic non-email-derived recovery handles.
+- Business context and role are selected or derived from the authenticated account's active database memberships; users cannot grant themselves access by typing a company, branch, or role.
 - JWT verification, business/branch membership checks, MFA enforcement for owners, managers and administrators, session refresh/logout, password recovery, and forced password-change handling.
 - First-time TOTP setup has a restricted API flow and accessible enrollment screen deployed in commit `371cee1`; the setup token does not establish a workspace session, which is only issued after verified MFA and context refresh.
 - A five-seat NYNSA administrator bootstrap and role-specific dashboard implementation is now in the repository. The database enforces one CEO, CTO, COO, CFO, and Head of Marketing and Communications seat, and permanently rejects registration after its 24-hour deadline.
@@ -14,7 +16,7 @@
 - Marketing and Communications can save private announcement drafts; drafts are not sent or published.
 - Per-request session/profile checks and user-token PostgREST repositories so database reads remain subject to RLS.
 - Additive PostgreSQL migrations for 10-digit business UIDs, Head Office branches, branch assignments, role checks, session activity, sign-in throttling, and audit events, applied to the new NYNSA Supabase project.
-- A 27-assertion pgTAP suite for business and branch visibility, membership visibility, and selected table grants, executed against the linked project through Supabase's SQL query API.
+- A 60-assertion pgTAP suite for business and branch visibility, membership visibility, and selected table grants, executed against the linked project through Supabase's SQL query API.
 - Responsive sign-in/workspace UI with business and branch switching, owner billing read view, and shared-computer idle sign-out.
 - GitHub Actions jobs for Python tests, frontend build/syntax checks, and local Supabase migration/RLS tests.
 
@@ -26,14 +28,15 @@ Supabase project.
 
 - The five NYNSA administrator dashboards are live. The production bootstrap status currently reports two of five administrator accounts created; each account must change its temporary password and complete MFA enrollment before accessing its dashboard.
 - Company setup, branch creation/closure, branch transfers, owner/manager staff provisioning, temporary passwords, optional staff email, and CSV onboarding are not complete.
-- Authenticator recovery and identity-checked account recovery are not complete. The user reports switching Supabase SMTP from Resend to Gmail; the private dashboard configuration and actual delivery have not been independently verified. The portal now consumes Supabase recovery-link tokens and allows a verified email-OTP session to update only its own password before requiring a fresh sign-in.
+- Authenticator recovery is not complete. The Supabase SMTP provider and username-recovery email template remain unverified. Password and username recovery code paths are implemented, but actual Gmail delivery has not been tested with a real account.
 - Permission overrides are stored in the schema but are not yet incorporated into the database permission evaluator.
 - Payment processing, billing changes, company orders, and broader business operations are not implemented as complete live product workflows.
 - The SQL RLS test covers platform business/branch metadata; there is no NYNSA orders table in this schema to prove order-row isolation.
 
 ## Verification and deployment status
 
-- Latest local checks: 57 Python tests passed; `npm run build`, JavaScript syntax validation for both frontend entry points, and `git diff --check` passed.
+- Latest local checks: 61 Python tests passed; `npm run build`, JavaScript syntax validation for both frontend entry points, and `git diff --check` passed.
+- The new username migration was executed against the linked Supabase project inside a single `BEGIN`/`ROLLBACK` transaction to validate SQL compatibility. It was rolled back and is not applied. The username API, migration, and frontend changes are not deployed; production still uses the previous login flow.
 - On 2026-12-29, Render logged recovery HTTP 503 responses at 16:20:09 and 16:21:04 UTC. Supabase's Auth audit table had no recovery/password events in the checked window, and Render's access logs do not include the upstream Auth response. The recovery adapter's safe status/request-ID or network-exception diagnostics are deployed in commit `22be7d0`; they never log the account email, SMTP response body, or credentials. A real registered-account retry is needed to capture the upstream failure category.
 - On 2026-12-29, Render access logs show the reported recovery and administrator-login HTTP 503s at 15:19:42 UTC, shortly after the API process started at 15:19:36 UTC. The available logs do not include response error codes or enough detail to establish the cause. A current recovery probe using a reserved `.invalid` address returned HTTP 200 without testing email delivery; a current invalid administrator-login probe returned the expected HTTP 401, showing the rate-limit, Auth, and failure-audit path is currently responding. No real administrator credentials were tested.
 - Docker Desktop's Linux engine pipe was unavailable, so `supabase test db` could not connect to local PostgreSQL. As a workaround, the new migration and expanded 60-assertion pgTAP suite passed against the linked Supabase database inside a single `BEGIN`/`ROLLBACK` transaction; the migration was not applied or persisted.

@@ -8,11 +8,12 @@ const state = {
   position: sessionStorage.getItem("nynsa-position") || "",
   destination: sessionStorage.getItem("nynsa-destination") || "/business/overview",
   mustChangePassword: sessionStorage.getItem("nynsa-must-change-password") === "true",
-  returnState: "business-login",
+  returnState: "login",
   pendingMfaToken: null,
   pendingMfaFactorId: null,
   pendingMfaContext: null,
   recoveryToken: null,
+  usernameRecoveryStarted: false,
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -32,16 +33,6 @@ function showAuthMessage(message, isSuccess = false) {
   element.textContent = message;
   element.hidden = !message;
   element.classList.toggle("success", Boolean(message) && isSuccess);
-}
-
-function updateBusinessUidRequirement() {
-  const uidField = $("#business-uid-field");
-  const uidInput = uidField.querySelector("input");
-  const requiresUid = ["owner", "manager"].includes($("#business-role").value);
-  uidField.hidden = !requiresUid;
-  uidInput.required = requiresUid;
-  uidInput.disabled = !requiresUid;
-  if (!requiresUid) uidInput.value = "";
 }
 
 function openDialog(id) {
@@ -111,58 +102,71 @@ async function api(path, options = {}) {
 }
 
 const AUTH_STATES = {
-  ADMINISTRATOR_LOGIN: "administrator-login",
-  BUSINESS_LOGIN: "business-login",
+  LOGIN: "login",
+  RECOVERY_CHOICE: "recovery-choice",
   FORGOT_PASSWORD: "forgot-password",
+  FORGOT_USERNAME: "forgot-username",
   PASSWORD_CHANGE: "password-change",
 };
 
-let authState = AUTH_STATES.BUSINESS_LOGIN;
+let authState = AUTH_STATES.LOGIN;
 
 function setAuthState(nextState) {
   authState = nextState;
-  const administratorForm = $("#administrator-form");
-  const businessForm = $("#business-form");
+  const loginForm = $("#username-login-form");
+  const recoveryChoice = $("#recovery-choice");
   const forgotForm = $("#forgot-password-form");
+  const forgotUsernameForm = $("#forgot-username-form");
   const passwordChangeForm = $("#password-change-form");
   const authLinks = $("#auth-links");
-  const administratorLink = $("#administrator-link");
   const administratorSetupLink = $("#administrator-setup-link");
+  const contactAdminNote = $("#contact-admin-note");
 
-  administratorForm.hidden = nextState !== AUTH_STATES.ADMINISTRATOR_LOGIN;
-  businessForm.hidden = nextState !== AUTH_STATES.BUSINESS_LOGIN;
+  loginForm.hidden = nextState !== AUTH_STATES.LOGIN;
+  recoveryChoice.hidden = nextState !== AUTH_STATES.RECOVERY_CHOICE;
   forgotForm.hidden = nextState !== AUTH_STATES.FORGOT_PASSWORD;
+  forgotUsernameForm.hidden = nextState !== AUTH_STATES.FORGOT_USERNAME;
   passwordChangeForm.hidden = nextState !== AUTH_STATES.PASSWORD_CHANGE;
   authLinks.hidden = nextState === AUTH_STATES.PASSWORD_CHANGE;
-  administratorLink.hidden = nextState !== AUTH_STATES.BUSINESS_LOGIN;
-  administratorSetupLink.hidden = nextState !== AUTH_STATES.ADMINISTRATOR_LOGIN;
-  if (nextState !== AUTH_STATES.BUSINESS_LOGIN && nextState !== AUTH_STATES.ADMINISTRATOR_LOGIN) {
-    document.querySelectorAll(".mfa-field").forEach((field) => {
-      field.hidden = true;
-      field.querySelector("input").required = false;
-      field.querySelector("input").value = "";
-    });
-  }
+  administratorSetupLink.hidden = nextState !== AUTH_STATES.LOGIN;
+  contactAdminNote.hidden = nextState !== AUTH_STATES.LOGIN;
   showAuthMessage("");
 
-  if (nextState === AUTH_STATES.ADMINISTRATOR_LOGIN) {
-    businessForm.reset();
-    updateBusinessUidRequirement();
-    $("#auth-eyebrow").textContent = "Administrator access";
-    $("#auth-heading").textContent = "Administrator sign in";
-    $("#auth-description").textContent = "Access your NYNSA TECH administration workspace.";
+  if (nextState === AUTH_STATES.LOGIN) {
+    state.returnState = AUTH_STATES.LOGIN;
+    loginForm.reset();
+    const contextSelect = $("#login-context");
+    contextSelect.replaceChildren(new Option("Select your workspace", ""));
+    contextSelect.disabled = true;
+    contextSelect.required = false;
+    $("#login-context-field").hidden = true;
+    loginForm.querySelector(".mfa-field").hidden = true;
+    loginForm.querySelector(".mfa-field input").required = false;
+    $("#forgot-username-form").reset();
+    $("#username-recovery-code-field").hidden = true;
+    $("#forgot-username-form").elements.code.disabled = true;
+    $("#forgot-username-form").elements.code.required = false;
+    $("#forgot-username-form").querySelector('[type="submit"]').textContent = "Send verification email";
+    state.usernameRecoveryStarted = false;
+    $("#auth-eyebrow").textContent = "ENGINEERING WHAT'S NEXT";
+    $("#auth-heading").textContent = "Welcome back";
+    $("#auth-description").textContent = "Sign in to your NYNSA TECH account.";
   }
 
-  if (nextState === AUTH_STATES.BUSINESS_LOGIN) {
-    $("#auth-eyebrow").textContent = "Business access";
-    $("#auth-heading").textContent = "Sign in to your business.";
-    $("#auth-description").textContent = "Owners and managers enter their Business UID. Staff can sign in with their business name and Staff ID or email.";
-  }
-
-  if (nextState === AUTH_STATES.FORGOT_PASSWORD) {
+  if (nextState === AUTH_STATES.RECOVERY_CHOICE) {
     $("#auth-eyebrow").textContent = "Account recovery";
-    $("#auth-heading").textContent = "Reset password";
-    $("#auth-description").textContent = "Enter your email to receive secure reset instructions.";
+    $("#auth-heading").textContent = "Forgot username or password?";
+    $("#auth-description").textContent = "Choose a secure recovery option.";
+  }
+
+  if (nextState === AUTH_STATES.FORGOT_PASSWORD || nextState === AUTH_STATES.FORGOT_USERNAME) {
+    $("#auth-eyebrow").textContent = "Account recovery";
+    $("#auth-heading").textContent = nextState === AUTH_STATES.FORGOT_PASSWORD
+      ? "Reset password"
+      : "Find your username";
+    $("#auth-description").textContent = nextState === AUTH_STATES.FORGOT_PASSWORD
+      ? "Enter your registered email to receive a secure password-reset link."
+      : "Verify your registered email address to view your username.";
   }
 
   if (nextState === AUTH_STATES.PASSWORD_CHANGE) {
@@ -178,10 +182,9 @@ function setAuthState(nextState) {
   }
 }
 
-$("#administrator-link").addEventListener("click", () => setAuthState(AUTH_STATES.ADMINISTRATOR_LOGIN));
-$("#back-to-business").addEventListener("click", () => setAuthState(AUTH_STATES.BUSINESS_LOGIN));
-$("#business-role").addEventListener("change", updateBusinessUidRequirement);
-updateBusinessUidRequirement();
+$("#account-recovery-link").addEventListener("click", () => setAuthState(AUTH_STATES.RECOVERY_CHOICE));
+$("#forgot-username-button").addEventListener("click", () => setAuthState(AUTH_STATES.FORGOT_USERNAME));
+$("#forgot-password-button").addEventListener("click", () => setAuthState(AUTH_STATES.FORGOT_PASSWORD));
 
 async function showWorkspace(destination = "/business/overview") {
   $("#auth-layout").hidden = true;
@@ -613,7 +616,7 @@ async function signOut(reason = "Signed out") {
     sessionStorage.removeItem(key);
   }
   sessionStorage.removeItem("nynsa-must-change-password");
-  setAuthState(AUTH_STATES.BUSINESS_LOGIN);
+  setAuthState(AUTH_STATES.LOGIN);
   showToast(signOutFailed ? `${reason} Local data was cleared, but the server could not confirm sign-out.` : reason, signOutFailed);
 }
 
@@ -632,7 +635,7 @@ for (const eventName of ["pointerdown", "keydown", "input", "click"]) {
   document.addEventListener(eventName, scheduleIdleSignOut, {passive: true});
 }
 
-async function handleSignIn(event, endpoint, buttonLabel) {
+async function handleUsernameSignIn(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const submit = form.querySelector('[type="submit"]');
@@ -642,15 +645,38 @@ async function handleSignIn(event, endpoint, buttonLabel) {
 
   try {
     const formPayload = Object.fromEntries(new FormData(form));
-    if (!formPayload.mfa_code) delete formPayload.mfa_code;
-    const response = await fetch(endpoint, {
+    const payload = {
+      username: formPayload.username,
+      password: formPayload.password,
+    };
+    if (formPayload.context) {
+      const [business_uid, position] = formPayload.context.split("|");
+      payload.business_uid = business_uid;
+      payload.position = position;
+    }
+    if (formPayload.mfa_code) payload.mfa_code = formPayload.mfa_code;
+
+    const response = await fetch("/api/v1/auth/username/login", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify(formPayload),
+      body: JSON.stringify(payload),
     });
     const body = await response.json();
     if (!response.ok) {
       throw new Error(body.error?.message || "Those details don’t match");
+    }
+    if (body.context_required && Array.isArray(body.contexts)) {
+      const field = $("#login-context-field");
+      const select = $("#login-context");
+      select.replaceChildren(new Option("Select your workspace", ""));
+      for (const context of body.contexts) {
+        select.add(new Option(context.label, `${context.business_uid}|${context.position}`));
+      }
+      field.hidden = false;
+      select.disabled = false;
+      select.required = true;
+      showAuthMessage("Choose the business and role you want to enter.");
+      return;
     }
     if (body.mfa_required) {
       const mfaField = form.querySelector(".mfa-field");
@@ -668,9 +694,19 @@ async function handleSignIn(event, endpoint, buttonLabel) {
     showAuthMessage(error.message);
   } finally {
     submit.disabled = false;
-    submit.textContent = buttonLabel;
+    submit.textContent = "Sign in";
   }
 }
+
+$("#username-login-form").addEventListener("submit", handleUsernameSignIn);
+$("#username-login-form [name='username']").addEventListener("input", () => {
+  const field = $("#login-context-field");
+  const select = $("#login-context");
+  field.hidden = true;
+  select.disabled = true;
+  select.required = false;
+  select.replaceChildren(new Option("Select your workspace", ""));
+});
 
 async function beginMfaEnrollment(login) {
   if (!login.setup_token || !login.portal || !login.position) {
@@ -890,19 +926,6 @@ async function establishSession(session) {
   }
 }
 
-$("#administrator-form").addEventListener("submit", (event) =>
-  handleSignIn(event, "/api/v1/auth/admin/login", "Sign in as administrator")
-);
-
-$("#business-form").addEventListener("submit", (event) =>
-  handleSignIn(event, "/api/v1/auth/business/login", "Continue to business")
-);
-
-$("#admin-recovery").addEventListener("click", () => {
-  state.returnState = AUTH_STATES.ADMINISTRATOR_LOGIN;
-  setAuthState(AUTH_STATES.FORGOT_PASSWORD);
-});
-
 $("#password-change-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -931,7 +954,7 @@ $("#password-change-form").addEventListener("submit", async (event) => {
       }
       state.recoveryToken = null;
       form.reset();
-      setAuthState(AUTH_STATES.BUSINESS_LOGIN);
+      setAuthState(AUTH_STATES.LOGIN);
       showToast("Password reset. Sign in with your new password.");
       return;
     }
@@ -958,10 +981,6 @@ $("#password-change-form").addEventListener("submit", async (event) => {
     submit.textContent = "Save new password";
   }
 });
-$("#business-recovery").addEventListener("click", () => {
-  state.returnState = AUTH_STATES.BUSINESS_LOGIN;
-  setAuthState(AUTH_STATES.FORGOT_PASSWORD);
-});
 
 $("#forgot-password-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -986,6 +1005,58 @@ $("#forgot-password-form").addEventListener("submit", async (event) => {
   }
 });
 
+$("#forgot-username-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = form.querySelector('[type="submit"]');
+  const values = Object.fromEntries(new FormData(form));
+  submit.disabled = true;
+  showAuthMessage("");
+  try {
+    if (!state.usernameRecoveryStarted) {
+      const response = await fetch("/api/v1/auth/username/recover", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({email: values.email}),
+      });
+      const body = await response.json();
+      if (!response.ok) {
+        throw new Error(body.error?.message || "Username recovery is unavailable.");
+      }
+      state.usernameRecoveryStarted = true;
+      form.elements.email.readOnly = true;
+      $("#username-recovery-code-field").hidden = false;
+      form.elements.code.disabled = false;
+      form.elements.code.required = true;
+      submit.textContent = "Verify and show username";
+      showAuthMessage(body.message, true);
+      return;
+    }
+
+    const response = await fetch("/api/v1/auth/username/recover/verify", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({email: values.email, code: values.code}),
+    });
+    const body = await response.json();
+    if (!response.ok) {
+      throw new Error(body.error?.message || "That verification code is invalid or expired.");
+    }
+    form.reset();
+    state.usernameRecoveryStarted = false;
+    $("#username-recovery-code-field").hidden = true;
+    form.elements.code.disabled = true;
+    form.elements.code.required = false;
+    submit.textContent = "Send verification code";
+    setAuthState(AUTH_STATES.LOGIN);
+    showAuthMessage(`Your username is ${body.username}. Sign in with it and your password.`, true);
+  } catch (error) {
+    showAuthMessage(error.message);
+  } finally {
+    submit.disabled = false;
+  }
+});
+
 $("#privacy-security").addEventListener("click", () => openDialog("privacy-dialog"));
 $("#need-assistance").addEventListener("click", () => openDialog("support-dialog"));
 
@@ -997,7 +1068,7 @@ document.querySelectorAll("[data-back-selection]").forEach((button) => {
   button.addEventListener("click", () => setAuthState(state.returnState));
 });
 
-$("#forgot-back").addEventListener("click", () => setAuthState(state.returnState));
+$("#forgot-back").addEventListener("click", () => setAuthState(AUTH_STATES.LOGIN));
 
 document.querySelectorAll("[data-back-signin]").forEach((button) => {
   button.addEventListener("click", () => {
@@ -1030,10 +1101,49 @@ document.querySelectorAll(".password-toggle").forEach((button) => {
   });
 });
 
-setAuthState(AUTH_STATES.BUSINESS_LOGIN);
+setAuthState(AUTH_STATES.LOGIN);
 
 const recoveryParams = new URLSearchParams(window.location.hash.slice(1));
-if (recoveryParams.get("type") === "recovery") {
+const isUsernameRecoveryLink = recoveryParams.get("type") === "magiclink";
+if (isUsernameRecoveryLink) {
+  const accessToken = recoveryParams.get("access_token");
+  window.history.replaceState(null, document.title, window.location.pathname);
+  for (const key of [
+    "nynsa-access-token",
+    "nynsa-refresh-token",
+    "nynsa-development-token",
+    "nynsa-business-id",
+    "nynsa-branch-id",
+    "nynsa-portal",
+    "nynsa-position",
+    "nynsa-destination",
+    "nynsa-must-change-password",
+  ]) {
+    sessionStorage.removeItem(key);
+  }
+  state.accessToken = null;
+  state.refreshToken = null;
+  state.developmentToken = null;
+  state.businessId = null;
+  state.branchId = null;
+  if (accessToken && !recoveryParams.has("error")) {
+    fetch("/api/v1/auth/username/recover/verify-link", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({access_token: accessToken}),
+    })
+      .then(async (response) => {
+        const body = await response.json();
+        if (!response.ok) {
+          throw new Error(body.error?.message || "That verification link is invalid or expired.");
+        }
+        showAuthMessage(`Your username is ${body.username}. Sign in with it and your password.`, true);
+      })
+      .catch((error) => showAuthMessage(error.message));
+  } else {
+    showAuthMessage("This username recovery link is invalid or expired. Request a new one.");
+  }
+} else if (recoveryParams.get("type") === "recovery") {
   const recoveryToken = recoveryParams.get("access_token");
   window.history.replaceState(
     null,

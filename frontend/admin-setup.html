@@ -50,6 +50,9 @@
             <label>Full name
               <input name="display_name" autocomplete="name" required minlength="2" maxlength="120" disabled>
             </label>
+            <label>Assigned username
+              <input name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z][A-Za-z0-9._-]{2,31}" disabled>
+            </label>
             <label>Email address
               <input name="email" type="email" autocomplete="email" required maxlength="254" disabled>
             </label>
