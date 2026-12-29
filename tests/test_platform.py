@@ -452,8 +452,7 @@ def test_supabase_auth_routes_fail_safely_when_not_configured():
     assert business_login.json()["error"]["code"] == "SUPABASE_NOT_CONFIGURED"
 
     admin_login = client.post("/api/v1/auth/admin/login", json={
-        "email": "admin@example.com",
-        "position": "CTO",
+        "nynsa_id": "NYN-2345-ABCD",
         "password": "StrongPass1!",
     })
     assert admin_login.status_code == 503
@@ -625,6 +624,11 @@ def test_admin_without_verified_factor_receives_only_a_restricted_setup_token(mo
             assert subject == user_id
             return {"is_active": True, "position": "CTO"}
 
+    class FakeSystemRepository:
+        async def resolve_platform_admin_email(self, nynsa_id):
+            assert nynsa_id == "NYN-2345-ABCD"
+            return "admin@example.com"
+
     async def no_rate_limit(*args):
         return False
 
@@ -646,6 +650,7 @@ def test_admin_without_verified_factor_receives_only_a_restricted_setup_token(mo
         events.append((result, action, kwargs))
 
     monkeypatch.setattr(platform_app, "check_signin_rate_limit", no_rate_limit)
+    monkeypatch.setattr(platform_app, "system_repository", lambda: FakeSystemRepository())
     monkeypatch.setattr(platform_app, "platform_repository", lambda authorization: FakeRepository())
     monkeypatch.setattr(platform_app, "record_auth_event", record_event)
     monkeypatch.setattr(platform_app.supabase_auth, "sign_in_with_password", sign_in)
@@ -653,8 +658,7 @@ def test_admin_without_verified_factor_receives_only_a_restricted_setup_token(mo
     monkeypatch.setattr(platform_app.supabase_auth, "list_mfa_factors", no_factors)
 
     response = client.post("/api/v1/auth/admin/login", json={
-        "email": "admin@example.com",
-        "position": "CTO",
+        "nynsa_id": "NYN-2345-ABCD",
         "password": "SecureTemporaryPassword1!",
     })
 
@@ -842,8 +846,8 @@ def test_admin_portal_cannot_bypass_supabase_with_development_identity():
             "position": "CTO",
             "password": "DevelopmentOnly1!",
         })
-        assert response.status_code == 503
-        assert response.json()["error"]["code"] == "SUPABASE_NOT_CONFIGURED"
+        assert response.status_code == 401
+        assert response.json()["error"]["code"] == "AUTH_INVALID"
     finally:
         settings.app_env = previous_environment
 
@@ -1111,8 +1115,140 @@ def test_admin_setup_page_explains_invitation_only_flow():
     assert "One-time setup code provided by NYNSA" in html
     assert "23.75%" not in html
     assert 'src="/assets/admin-setup.js"' in html
+    assert 'name="confirm_password"' in html
+    assert 'id="admin-created-id"' in html
     assert 'fetch("/api/v1/admin/bootstrap/status")' in javascript
     assert 'fetch("/api/v1/admin/bootstrap"' in javascript
+    assert "confirm_password: values.confirm_password" in javascript
+
+
+def test_admin_login_page_uses_nynsa_id_and_separate_recovery():
+    html = Path("frontend/admin-login.html").read_text(encoding="utf-8")
+    javascript = Path("frontend/admin-login.js").read_text(encoding="utf-8")
+
+    assert 'name="nynsa_id"' in html
+    assert 'name="email"' not in html.split('<form id="admin-login-form"', 1)[1].split("</form>", 1)[0]
+    assert 'src="/assets/admin-login.js"' in html
+    assert 'fetch("/api/v1/auth/admin/login"' in javascript
+    assert '"/api/v1/auth/admin/id-recovery/verify-link"' in javascript
+    assert '"/api/v1/auth/recover"' in javascript
+
+
+def test_admin_id_login_rejects_email_and_position_contract():
+    response = client.post("/api/v1/auth/admin/login", json={
+        "email": "admin@example.com",
+        "position": "CTO",
+        "password": "StrongPass1!",
+    })
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "AUTH_INVALID"
+
+
+def test_admin_id_recovery_returns_id_only_after_verified_email_code(monkeypatch):
+    user_id = "20000000-0000-0000-0000-000000000041"
+    signed_out = []
+    events = []
+    monkeypatch.setattr(settings, "supabase_url", "https://database.example")
+    monkeypatch.setattr(settings, "supabase_anon_key", "test-publishable")
+    monkeypatch.setattr(settings, "supabase_secret_key", "test-secret")
+    monkeypatch.setattr(platform_app, "request_ip", lambda request: "203.0.113.41")
+
+    class FakeRepository:
+        async def get_platform_admin_nynsa_id_for_user(self, subject):
+            assert subject == user_id
+            return "NYN-2345-ABCD"
+
+    async def no_rate_limit(*args):
+        return False
+
+    async def verify_email_otp(email, code, client_ip):
+        assert email == "admin@example.com"
+        assert code == "123456"
+        return {"access_token": "temporary-recovery-session"}
+
+    async def verify_access_token(token, client_ip):
+        assert token == "temporary-recovery-session"
+        return {
+            "sub": user_id,
+            "email": "admin@example.com",
+            "amr": [{"method": "otp"}],
+        }
+
+    async def sign_out(token, client_ip):
+        signed_out.append(token)
+
+    async def record_event(*args, **kwargs):
+        events.append((args, kwargs))
+
+    monkeypatch.setattr(platform_app, "check_signin_rate_limit", no_rate_limit)
+    monkeypatch.setattr(platform_app, "system_repository", lambda: FakeRepository())
+    monkeypatch.setattr(platform_app.supabase_auth, "verify_email_otp", verify_email_otp)
+    monkeypatch.setattr(platform_app.supabase_auth, "verify_access_token", verify_access_token)
+    monkeypatch.setattr(platform_app.supabase_auth, "sign_out_locally", sign_out)
+    monkeypatch.setattr(platform_app, "record_auth_event", record_event)
+
+    response = client.post("/api/v1/auth/admin/id-recovery/verify", json={
+        "email": "admin@example.com",
+        "code": "123456",
+    })
+
+    assert response.status_code == 200
+    assert response.json() == {"nynsa_id": "NYN-2345-ABCD"}
+    assert signed_out == ["temporary-recovery-session"]
+    assert events[0][0][4] == "authentication.admin_id_recovery_completed"
+
+    async def failed_sign_out(token, client_ip):
+        raise platform_app.AuthenticationError("temporary session could not be revoked")
+
+    monkeypatch.setattr(platform_app.supabase_auth, "sign_out_locally", failed_sign_out)
+    revoke_failure = client.post("/api/v1/auth/admin/id-recovery/verify", json={
+        "email": "admin@example.com",
+        "code": "123456",
+    })
+    assert revoke_failure.status_code == 503
+    assert "nynsa_id" not in revoke_failure.json()
+
+
+def test_admin_id_recovery_link_requires_email_otp_and_revokes_session(monkeypatch):
+    user_id = "20000000-0000-0000-0000-000000000042"
+    signed_out = []
+    monkeypatch.setattr(settings, "supabase_url", "https://database.example")
+    monkeypatch.setattr(settings, "supabase_anon_key", "test-publishable")
+    monkeypatch.setattr(settings, "supabase_secret_key", "test-secret")
+    monkeypatch.setattr(platform_app, "request_ip", lambda request: "203.0.113.42")
+
+    class FakeRepository:
+        async def get_platform_admin_nynsa_id_for_user(self, subject):
+            assert subject == user_id
+            return "NYN-2345-ABCD"
+
+    async def verify_access_token(token, client_ip):
+        return {"sub": user_id, "email": "admin@example.com", "amr": [{"method": "otp"}]}
+
+    async def sign_out(token, client_ip):
+        signed_out.append(token)
+
+    async def no_rate_limit(*args):
+        return False
+
+    async def no_audit(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(platform_app, "system_repository", lambda: FakeRepository())
+    monkeypatch.setattr(platform_app.supabase_auth, "verify_access_token", verify_access_token)
+    monkeypatch.setattr(platform_app.supabase_auth, "sign_out_locally", sign_out)
+    monkeypatch.setattr(platform_app, "check_signin_rate_limit", no_rate_limit)
+    monkeypatch.setattr(platform_app, "record_auth_event", no_audit)
+
+    response = client.post(
+        "/api/v1/auth/admin/id-recovery/verify-link",
+        json={"access_token": "temporary-recovery-token"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"nynsa_id": "NYN-2345-ABCD"}
+    assert signed_out == ["temporary-recovery-token"]
 
 
 def test_password_recovery_accepts_email_otp_token_and_rejects_password_session(monkeypatch):
@@ -1203,12 +1339,14 @@ def _configure_admin_bootstrap(monkeypatch, bootstrap_secret="test-bootstrap-sec
 
 
 def _admin_bootstrap_payload(**overrides):
+    password = overrides.get("password", "TemporaryPassword1!")
     return {
         "email": " CTO@example.com ",
         "username": "chief-tech",
         "display_name": "  Chief Technology Officer  ",
         "position": "CTO",
-        "password": "TemporaryPassword1!",
+        "password": password,
+        "confirm_password": overrides.get("confirm_password", password),
         "bootstrap_key": "test-bootstrap-secret-with-at-least-32-chars",
         **overrides,
     }
@@ -1269,6 +1407,7 @@ def test_admin_bootstrap_creates_one_role_without_returning_a_session(monkeypatc
                 "user_id": user_id,
                 "position": "CTO",
                 "revenue_share_bps": 2375,
+                "nynsa_id": "NYN-2345-ABCD",
             }
 
     async def create_user(email, password, display_name):
@@ -1283,6 +1422,7 @@ def test_admin_bootstrap_creates_one_role_without_returning_a_session(monkeypatc
     assert response.status_code == 201
     assert response.json() == {
         "status": "created",
+        "nynsa_id": "NYN-2345-ABCD",
         "position": "CTO",
         "revenue_share_bps": 2375,
         "must_change_password": True,

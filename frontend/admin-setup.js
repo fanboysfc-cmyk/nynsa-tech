@@ -3,6 +3,8 @@ const statusElement = document.querySelector("#admin-bootstrap-window");
 const messageElement = document.querySelector("#admin-setup-message");
 const positionSelect = document.querySelector("#admin-bootstrap-position");
 const submitButton = form.querySelector('[type="submit"]');
+const createdResult = document.querySelector("#admin-created-result");
+const createdId = document.querySelector("#admin-created-id");
 
 function showMessage(message, isSuccess = false) {
   messageElement.textContent = message;
@@ -73,6 +75,10 @@ async function loadAdminBootstrapStatus() {
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   const values = Object.fromEntries(new FormData(form));
+  if (values.password !== values.confirm_password) {
+    showMessage("Passwords do not match.");
+    return;
+  }
   submitButton.disabled = true;
   submitButton.textContent = "Creating account…";
   showMessage("");
@@ -87,6 +93,7 @@ form.addEventListener("submit", async (event) => {
         display_name: values.display_name,
         position: values.position,
         password: values.password,
+        confirm_password: values.confirm_password,
         bootstrap_key: values.bootstrap_key,
       }),
     });
@@ -96,12 +103,16 @@ form.addEventListener("submit", async (event) => {
     }
 
     form.reset();
+    form.hidden = true;
+    createdId.textContent = body.nynsa_id;
+    createdResult.hidden = false;
     showMessage(
-      "Your account was created. Sign in, change your initial password, and enroll an authenticator before opening the dashboard.",
+      "Your account was created. Save your NYNSA ID and continue to sign in.",
       true,
     );
   } catch (error) {
     form.elements.password.value = "";
+    form.elements.confirm_password.value = "";
     form.elements.bootstrap_key.value = "";
     showMessage(error.message);
   } finally {
