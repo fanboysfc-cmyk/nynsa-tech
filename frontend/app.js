@@ -939,9 +939,10 @@ $("#business-recovery").addEventListener("click", () => {
 
 $("#forgot-password-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const submit = event.currentTarget.querySelector('[type="submit"]');
+  const form = event.currentTarget;
+  const submit = form.querySelector('[type="submit"]');
   submit.disabled = true;
-  const payload = Object.fromEntries(new FormData(event.currentTarget));
+  const payload = Object.fromEntries(new FormData(form));
   try {
     const response = await fetch("/api/v1/auth/recover", {
       method: "POST",
@@ -950,7 +951,7 @@ $("#forgot-password-form").addEventListener("submit", async (event) => {
     });
     const body = await response.json();
     if (!response.ok) throw new Error(body.error?.message || "Recovery request failed");
-    event.currentTarget.reset();
+    form.reset();
     showToast(body.message);
   } catch (error) {
     showToast(error.message, true);
