@@ -30,7 +30,7 @@ The business form is the primary path. NYNSA Administrator sign-in is a secondar
 
 Every attempt goes through the API. Public sign-up is disabled; accounts are provisioned through approved invitations or owner/admin workflows. Incorrect identifiers, position, password, or business details return the same generic sign-in message. Failed attempts are rate-limited per account and IP and audited. Forwarded IP values are trusted only from configured proxies; Auth IP forwarding must also be configured in Supabase.
 
-Owners, managers, and administrators require verified MFA for protected access. A user without an enrolled factor must complete an enrollment/recovery workflow before that role is considered production-ready. Initial administrator setup remains invitation-only and protected by the server-side one-time setup code and database-enforced position availability. Setup collects and confirms the chosen username and password, displays the generated NYNSA ID once, and requires a password change and authenticator enrollment before dashboard access.
+Owners, managers, and administrators require verified MFA for protected access. A user without an enrolled factor must complete an enrollment/recovery workflow before that role is considered production-ready. Initial administrator setup remains invitation-only and protected by the server-side one-time setup code and database-enforced position availability. Setup collects and confirms the chosen username and an initial password of at least eight characters with uppercase, lowercase, numeric, and symbol characters, displays the generated NYNSA ID once, and requires a password change and authenticator enrollment before dashboard access.
 
 ## Every protected request
 
@@ -80,6 +80,7 @@ These are required workflows. See [implementation status](./IMPLEMENTATION_STATU
 - Access tokens last one hour. The API checks that the session still exists and tracks last activity; the browser keeps session state in `sessionStorage`.
 - Logout uses Supabase local scope, clears this application's session and business data, and returns to business sign-in.
 - Audit records cover sign-ins/failures, MFA, account changes, business/branch/staff changes, role changes, refused requests, support access, and logout. Application users may add records only through authorized server flows; they cannot edit or delete audit history.
+- Deleting an Auth account preserves its audit events and clears only the deleted actor's `actor_id` reference.
 
 ## Data model and testing
 

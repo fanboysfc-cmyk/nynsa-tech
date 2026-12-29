@@ -152,8 +152,8 @@ class AdminBootstrapRequest(BaseModel):
     username: str = Field(min_length=3, max_length=32)
     display_name: str = Field(min_length=2, max_length=120)
     position: AdminPosition
-    password: str = Field(min_length=12, max_length=128)
-    confirm_password: str = Field(min_length=12, max_length=128)
+    password: str = Field(min_length=8, max_length=128)
+    confirm_password: str = Field(min_length=8, max_length=128)
     bootstrap_key: str = Field(min_length=32, max_length=256)
 
     @model_validator(mode="after")
@@ -312,9 +312,11 @@ async def auth_validation_error_handler(request: Request, exc: RequestValidation
                 "error": {
                     "code": "ADMIN_BOOTSTRAP_INVALID",
                     "message": (
-                        "Check that the email is valid, your name is 2-120 characters, "
-                        "your password is 12-128 characters with uppercase, lowercase, "
-                        "a number, and a symbol, and the setup code is 32-256 characters."
+                        "Check that you selected an available position; the username "
+                        "starts with a letter and is 3-32 characters; the email is valid; "
+                        "your name is 2-120 characters; both passwords match and are "
+                        "8-128 characters with uppercase, lowercase, a number, and a "
+                        "symbol; and the setup code is 32-256 characters."
                     ),
                 }
             },
