@@ -56,9 +56,12 @@ before revealing the username. Password recovery remains a separate email-link
 flow. Actual email delivery depends on the configured Supabase SMTP provider
 and its email template; it must be tested with a real account.
 
-The username schema migration and frontend/API changes are not yet deployed to
-the live services. Until the migration is applied and both services are
-redeployed, the production sign-in page continues to use the previous flow.
+The username-authentication release was deployed to the live services on
+2026-12-29 (release commit `d913dd5`). Its migration is recorded in the linked
+Supabase project, and the production sign-in and administrator setup pages now
+use the username flow. CI passed the backend, frontend, and isolated
+Supabase/RLS jobs for this release. Real Gmail recovery delivery and the
+Supabase recovery redirect/template still need end-to-end verification.
 
 The local Supabase configuration exposes the `nynsa` schema and disables
 public sign-up. With Docker running, validate database changes using:
@@ -70,10 +73,10 @@ supabase test db --local
 ```
 
 GitHub Actions runs these database tests alongside the backend and frontend
-checks on pushes and pull requests. The workflow passed on commit `3778f65`,
-including the Docker-backed local migration and RLS tests. The new Supabase
-project uses the free nano tier, which may pause after inactivity and has no
-automatic backups; it is a development/staging target, not suitable for
+checks on pushes and pull requests. All three CI jobs passed on release commit
+`d913dd5`, including the Docker-backed local migration and RLS tests. The new
+Supabase project uses the free nano tier, which may pause after inactivity and
+has no automatic backups; it is a development/staging target, not suitable for
 major-business production.
 
 ## Live deployment
