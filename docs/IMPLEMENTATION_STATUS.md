@@ -26,14 +26,14 @@ Supabase project.
 
 - The five NYNSA administrator dashboards are live. They remain unavailable until each administrator account is created, changes its temporary password, and completes MFA enrollment.
 - Company setup, branch creation/closure, branch transfers, owner/manager staff provisioning, temporary passwords, optional staff email, and CSV onboarding are not complete.
-- Authenticator recovery and identity-checked account recovery are not complete. The first-time TOTP setup flow is deployed, but no administrator account has been bootstrapped.
+- Authenticator recovery and identity-checked account recovery are not complete. Supabase email-provider status currently reports disabled, custom SMTP is not configured, and the frontend does not yet consume a Supabase recovery redirect to complete a reset.
 - Permission overrides are stored in the schema but are not yet incorporated into the database permission evaluator.
 - Payment processing, billing changes, company orders, and broader business operations are not implemented as complete live product workflows.
 - The SQL RLS test covers platform business/branch metadata; there is no NYNSA orders table in this schema to prove order-row isolation.
 
 ## Verification and deployment status
 
-- Latest local checks: 49 Python tests passed; `npm run build`, JavaScript syntax validation for both frontend entry points, and `git diff --check` passed.
+- Latest local checks: 54 Python tests passed; `npm run build`, JavaScript syntax validation for both frontend entry points, and `git diff --check` passed.
 - Docker Desktop's Linux engine pipe was unavailable, so `supabase test db` could not connect to local PostgreSQL. As a workaround, the new migration and expanded 60-assertion pgTAP suite passed against the linked Supabase database inside a single `BEGIN`/`ROLLBACK` transaction; the migration was not applied or persisted.
 - The administrator bootstrap migration was applied on 2026-12-28 at 19:44:45 UTC. The database-enforced registration window is OPEN until 2026-12-29 at 19:44:45 UTC and will close permanently at that deadline or after all five seats are filled.
 - Render has the private `PLATFORM_ADMIN_BOOTSTRAP_SECRET`; the live status endpoint confirms registration is enabled. The secret is server-side only and is never embedded in the frontend. No administrator accounts have been created yet; all five positions are available.
@@ -46,9 +46,9 @@ Supabase project.
 - The original pgTAP script returned plan `1..27` through `supabase db query --linked --file`. The expanded administrator/RLS suite returned plan `1..60` and passed in the rollback-only transaction described above. The standard `supabase test db --linked` command remains Docker-dependent. Whole-project lint reports an error in Supabase's built-in `extensions.domain_type_is`; the NYNSA-owned functions had no findings in that lint result. A schema-filtered lint attempt could not establish its temporary database connection.
 - The new project is on the free nano tier; it may pause after inactivity and has no automatic backups. Do not treat it as a production database for major businesses.
 - Production frontend is deployed at https://nynsa-tech-platform.vercel.app. Its `/api/*` rewrite reaches Render.
-- Render service `nynsa-tech-api` is configured with the new project's publishable and server-only API keys and deployed from commit `830bd64`. `/health` and `/api/v1/ready` both return HTTP 200; the readiness response confirms the database is reachable.
+- Render service `nynsa-tech-api` is configured with the new project's publishable and server-only API keys and deployed from commit `df6c7c2`. `/health` and `/api/v1/ready` both return HTTP 200; the readiness response confirms the database is reachable.
 - Supabase legacy `anon` and `service_role` keys remain enabled pending approval to deactivate them. The Render service now uses the new key types; no Supabase key is configured in Vercel.
-- Custom SMTP is not configured, so recovery/invitation email delivery is not production-ready.
+- Custom SMTP is not configured, so recovery/invitation email delivery is not production-ready. Recovery API requests must not be interpreted as proof that an email was sent or delivered.
 - The deployed Render and Supabase services remain on free tiers, and Vercel is on Hobby. No paid-plan upgrade was made.
 
 Do not treat the whole platform as production-ready until the incomplete business workflows, production-tier hosting, backups/monitoring, and required tenant-isolation coverage are addressed.
