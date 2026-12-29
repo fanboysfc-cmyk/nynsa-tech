@@ -155,8 +155,13 @@ select has_index(
 select is(
   (select count(*)::int from nynsa.platform_admins
    where nynsa_id ~ '^NYN-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$'),
-  1,
-  'existing administrator receives a generated NYNSA ID'
+  5,
+  'each seeded administrator receives a generated NYNSA ID'
+);
+select is(
+  (select count(distinct nynsa_id)::int from nynsa.platform_admins),
+  5,
+  'all generated administrator IDs are distinct'
 );
 select ok(
   has_function_privilege('service_role','nynsa.resolve_platform_admin_email(text)','EXECUTE')
