@@ -634,7 +634,7 @@ def test_admin_without_verified_factor_receives_only_a_restricted_setup_token(mo
 
     async def sign_in(email, password, client_ip):
         assert email == "admin@example.com"
-        assert password == "SecureTemporaryPassword1!"
+        assert password == "Aa1!bcde"
         return {"access_token": "setup-access", "refresh_token": "must-not-leak"}
 
     async def verify_token(token, client_ip=None):
@@ -659,7 +659,7 @@ def test_admin_without_verified_factor_receives_only_a_restricted_setup_token(mo
 
     response = client.post("/api/v1/auth/admin/login", json={
         "nynsa_id": "NYN-2345-ABCD",
-        "password": "SecureTemporaryPassword1!",
+        "password": "Aa1!bcde",
     })
 
     assert response.status_code == 200
@@ -1116,6 +1116,12 @@ def test_admin_setup_page_explains_invitation_only_flow():
     assert "23.75%" not in html
     assert 'src="/assets/admin-setup.js"' in html
     assert 'name="confirm_password"' in html
+    assert 'id="admin-bootstrap-password" name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" disabled' in html
+    assert 'id="admin-bootstrap-confirm-password" name="confirm_password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" disabled' in html
+    assert html.count('class="password-toggle"') == 2
+    assert "Use at least 8 characters" in html
+    assert "Use this same password for your first NYNSA ID sign-in" in html
+    assert 'button.dataset.passwordInput' in javascript
     assert 'id="admin-created-id"' in html
     assert 'fetch("/api/v1/admin/bootstrap/status")' in javascript
     assert 'fetch("/api/v1/admin/bootstrap"' in javascript
@@ -1359,9 +1365,21 @@ def test_admin_bootstrap_validation_returns_safe_guidance():
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "ADMIN_BOOTSTRAP_INVALID"
-    assert "password is 12-128 characters" in response.json()["error"]["message"]
+    assert "8-128 characters" in response.json()["error"]["message"]
+    assert "username" in response.json()["error"]["message"]
+    assert "both passwords match" in response.json()["error"]["message"]
     assert payload["password"] not in response.text
     assert payload["bootstrap_key"] not in response.text
+
+
+def test_admin_bootstrap_rejects_passwords_shorter_than_eight_characters():
+    payload = _admin_bootstrap_payload(password="Aa1!bcd")
+
+    response = client.post("/api/v1/admin/bootstrap", json=payload)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "ADMIN_BOOTSTRAP_INVALID"
+    assert payload["password"] not in response.text
 
 
 def test_admin_bootstrap_wrong_code_is_audited_and_does_not_create_user(monkeypatch):
@@ -1417,7 +1435,10 @@ def test_admin_bootstrap_creates_one_role_without_returning_a_session(monkeypatc
     monkeypatch.setattr(platform_app, "system_repository", lambda: FakeRepository())
     monkeypatch.setattr(platform_app.supabase_auth, "create_user", create_user)
 
-    response = client.post("/api/v1/admin/bootstrap", json=_admin_bootstrap_payload())
+    response = client.post(
+        "/api/v1/admin/bootstrap",
+        json=_admin_bootstrap_payload(password="Aa1!bcde"),
+    )
 
     assert response.status_code == 201
     assert response.json() == {
@@ -1430,7 +1451,7 @@ def test_admin_bootstrap_creates_one_role_without_returning_a_session(monkeypatc
     }
     assert created_users == [(
         "cto@example.com",
-        "TemporaryPassword1!",
+        "Aa1!bcde",
         "Chief Technology Officer",
     )]
     assert registrations[0]["p_user_id"] == user_id

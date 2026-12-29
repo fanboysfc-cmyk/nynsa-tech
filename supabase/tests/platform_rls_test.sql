@@ -198,6 +198,13 @@ select ok(
 );
 select has_column('nynsa','audit_events','branch_id','audit events are branch-scoped');
 select ok(exists (
+  select 1
+  from pg_constraint c
+  where c.conrelid = 'nynsa.audit_events'::regclass
+    and c.conname = 'audit_events_actor_id_fkey'
+    and pg_get_constraintdef(c.oid) ilike '%ON DELETE SET NULL%'
+), 'deleting an auth user preserves audit events without the actor link');
+select ok(exists (
   select 1 from pg_policies
   where schemaname = 'nynsa' and tablename = 'businesses'
     and policyname = 'businesses_member'

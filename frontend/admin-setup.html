@@ -57,12 +57,18 @@
               <input name="email" type="email" autocomplete="email" required maxlength="254" disabled>
             </label>
             <label>Initial password
-              <input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128" disabled>
+              <span class="password-field">
+                <input id="admin-bootstrap-password" name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" disabled>
+                <button class="password-toggle" type="button" data-password-input="admin-bootstrap-password" aria-label="Show password">Show</button>
+              </span>
             </label>
             <label>Confirm password
-              <input name="confirm_password" type="password" autocomplete="new-password" required minlength="12" maxlength="128" disabled>
+              <span class="password-field">
+                <input id="admin-bootstrap-confirm-password" name="confirm_password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" disabled>
+                <button class="password-toggle" type="button" data-password-input="admin-bootstrap-confirm-password" aria-label="Show password confirmation">Show</button>
+              </span>
             </label>
-            <p class="form-help">Use at least 12 characters with uppercase, lowercase, a number, and a symbol. You must change this password before entering the dashboard and enroll an authenticator.</p>
+            <p class="form-help">Use at least 8 characters with uppercase, lowercase, a number, and a symbol. Use this same password for your first NYNSA ID sign-in; you must change it and enroll an authenticator before entering the dashboard.</p>
             <label>One-time setup code provided by NYNSA
               <input name="bootstrap_key" type="password" autocomplete="off" spellcheck="false" required minlength="32" maxlength="256" disabled>
             </label>

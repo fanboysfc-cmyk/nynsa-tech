@@ -6,6 +6,17 @@ const submitButton = form.querySelector('[type="submit"]');
 const createdResult = document.querySelector("#admin-created-result");
 const createdId = document.querySelector("#admin-created-id");
 
+document.querySelectorAll(".password-toggle").forEach((button) => {
+  button.addEventListener("click", () => {
+    const input = document.getElementById(button.dataset.passwordInput);
+    if (!input) return;
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    button.textContent = show ? "Hide" : "Show";
+    button.setAttribute("aria-label", show ? "Hide password" : "Show password");
+  });
+});
+
 function showMessage(message, isSuccess = false) {
   messageElement.textContent = message;
   messageElement.hidden = !message;
@@ -13,7 +24,7 @@ function showMessage(message, isSuccess = false) {
 }
 
 function setFormEnabled(enabled) {
-  form.querySelectorAll("input, select").forEach((field) => {
+  form.querySelectorAll("input, select, .password-toggle").forEach((field) => {
     field.disabled = !enabled;
   });
   submitButton.disabled = !enabled;
