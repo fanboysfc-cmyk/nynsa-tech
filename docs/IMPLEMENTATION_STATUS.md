@@ -26,12 +26,13 @@ Supabase project.
 The username-authentication release (GitHub PR #1, commit `d913dd5`) is also
 deployed to both services, and migration
 `20261229170000_username_authentication.sql` is recorded in Supabase.
-The administrator NYNSA ID follow-on is currently awaiting validation and
-deployment. Its migration is not applied to the production database.
+The administrator NYNSA ID release (GitHub PR #2, commit `4f5fad2`) is
+deployed to both services. Migration
+`20261229191500_admin_nynsa_id_authentication.sql` is applied to Supabase.
 
 ## Incomplete product workflows
 
-- The five NYNSA administrator dashboards are live. The production bootstrap status currently reports two of five administrator accounts created; each account must change its temporary password and complete MFA enrollment before accessing its dashboard.
+- The five NYNSA administrator dashboards are live. The production bootstrap status reports two of five accounts created, but the one-time bootstrap is now permanently LOCKED. Preserve the two existing administrators; deleting them would not reopen registration.
 - Company setup, branch creation/closure, branch transfers, owner/manager staff provisioning, temporary passwords, optional staff email, and CSV onboarding are not complete.
 - Authenticator recovery is not complete. The Supabase SMTP provider and username-recovery email template remain unverified. Password and username recovery code paths are implemented, but actual Gmail delivery has not been tested with a real account.
 - Permission overrides are stored in the schema but are not yet incorporated into the database permission evaluator.
@@ -41,21 +42,22 @@ deployment. Its migration is not applied to the production database.
 ## Verification and deployment status
 
 - Latest local checks: 65 Python tests passed; backend compilation, frontend syntax validation for the business app and both administrator pages, `npm run build`, and `git diff --check` passed.
-- The current administrator NYNSA ID changes pass the local Python tests, backend compilation, frontend syntax checks, and Vercel build. Production migration dry-run reports only `20261229191500_admin_nynsa_id_authentication.sql` as pending. The workstation's Docker Desktop engine is unavailable, so this change still needs the isolated database/RLS CI job before it can be applied.
+- The administrator NYNSA ID release passed the local Python tests, backend compilation, frontend syntax checks, Vercel build, and isolated database/RLS CI. Production migration dry-run is up to date; a read-only aggregate check confirmed both existing administrator records have valid, distinct IDs without exposing personal fields.
 - GitHub Actions passed all backend, frontend, and isolated Supabase migration/RLS jobs for release commit `d913dd5`. The PR's first database run found and fixed a pgTAP index assertion; the passing CI run validated the migration and full database test suite on a clean local Supabase instance.
 - Migration `20261229170000_username_authentication.sql` is applied and recorded in the linked Supabase project. Render deployment `dep-dcput1vlot8c739mkfk0` and Vercel production deployment `dpl_A9DTFXDN7EBfCqoW6XTDqm5a2NZq` are live from release commit `d913dd5`.
 - Post-deployment checks returned HTTP 200 for the Vercel home and administrator setup pages and Render `/health`; the username login route is present, and `/docs`, `/redoc`, and `/openapi.json` return 404. Vercel's CSP, `X-Content-Type-Options`, and `X-Frame-Options` headers were confirmed.
 - On 2026-12-29, Render logged recovery HTTP 503 responses at 16:20:09 and 16:21:04 UTC. Supabase's Auth audit table had no recovery/password events in the checked window, and Render's access logs do not include the upstream Auth response. The recovery adapter's safe status/request-ID or network-exception diagnostics are deployed in commit `22be7d0`; they never log the account email, SMTP response body, or credentials. A real registered-account retry is needed to capture the upstream failure category.
 - On 2026-12-29, Render access logs show the reported recovery and administrator-login HTTP 503s at 15:19:42 UTC, shortly after the API process started at 15:19:36 UTC. The available logs do not include response error codes or enough detail to establish the cause. A current recovery probe using a reserved `.invalid` address returned HTTP 200 without testing email delivery; a current invalid administrator-login probe returned the expected HTTP 401, showing the rate-limit, Auth, and failure-audit path is currently responding. No real administrator credentials were tested.
-- Docker Desktop's Linux engine pipe is unavailable on this workstation. The current CI run successfully started a clean Supabase stack, applied all migrations, and passed the expanded 60-assertion pgTAP suite without touching production fixtures.
-- The administrator bootstrap migration was applied on 2026-12-28 at 19:44:45 UTC. The database-enforced registration window is OPEN until 2026-12-29 at 19:44:45 UTC and will close permanently at that deadline or after all five seats are filled.
-- Render has the private `PLATFORM_ADMIN_BOOTSTRAP_SECRET`; the live status endpoint confirms registration is enabled. The secret is server-side only and is never embedded in the frontend. The live status endpoint reports two administrator accounts created.
-- The standalone `/admin-setup.html` page loads its same-origin script and includes the assigned-username field; no administrator account was created during deployment verification.
+- Docker Desktop's Linux engine pipe is unavailable on this workstation. GitHub Actions started a clean Supabase stack, applied all migrations, and passed the 68-assertion pgTAP suite without touching production fixtures.
+- The administrator bootstrap migration was applied on 2026-12-28 at 19:44:45 UTC. Its database-enforced registration window closed permanently at 2026-12-29 19:44:45 UTC.
+- Render has the private `PLATFORM_ADMIN_BOOTSTRAP_SECRET`; it is server-side only and never embedded in the frontend. The status endpoint reports that the secret is configured, but the database bootstrap state is `LOCKED` and there are two administrator accounts.
+- The production `/admin-login.html` page and its script/styles return HTTP 200. It presents NYNSA ID/password sign-in and verified email recovery. The restricted `/admin-setup.html` flow now confirms the chosen username/password and displays the generated ID once.
 - Production `/docs`, `/redoc`, and `/openapi.json` return 404 on Render. Vercel and Render responses include the configured CSP and security headers; API responses use `Cache-Control: no-store`.
-- The live Vercel portal and setup page return HTTP 200, the API rewrite reports bootstrap `OPEN`, and Render `/health` and `/api/v1/ready` return HTTP 200 with the database reachable. Protected API reads tested without a token return 401.
-- GitHub Actions workflow `52370897693` passed on commit `711d922`: backend, frontend, and Docker-backed database/RLS jobs all succeeded.
+- The live Vercel portal and setup page return HTTP 200, and Render `/health` and `/api/v1/ready` return HTTP 200 with the database reachable. Bootstrap reports `LOCKED` with two accounts; preserve those accounts because the deadline-based bootstrap cannot be reopened by deleting them.
+- GitHub Actions run `52598684739` passed on the merged release: backend, frontend, and Docker-backed database/RLS jobs all succeeded, including 68 pgTAP assertions.
+- Render deployment `dep-dcq0rd5g1s2s73emprpg` is live from commit `4f5fad2`; `/api/v1/ready` reports the database reachable. Vercel production deployment `dpl_9FxCD4tP9Pmy7PYLAmpwDYPrkK6L` serves the new administrator sign-in page.
 - GitHub Actions workflow `52153341600` passed on commit `371cee1`: backend tests, frontend build/syntax checks, and Docker-backed local Supabase migration/RLS tests all succeeded.
-- Created and linked Supabase project `nxzubwvjwetlbhzrdkbo` (`nynsa-tech-platform`, Frankfurt, free nano tier). All six NYNSA migrations are recorded remotely. The PostgREST readiness query returned HTTP 200 after exposing `nynsa` and granting the server role read access only to the global product catalog.
+- Created and linked Supabase project `nxzubwvjwetlbhzrdkbo` (`nynsa-tech-platform`, Frankfurt, free nano tier). All seven NYNSA migrations are recorded remotely. The PostgREST readiness query returned HTTP 200 after exposing `nynsa` and granting the server role read access only to the global product catalog.
 - The original pgTAP script returned plan `1..27` through `supabase db query --linked --file`. The expanded administrator/RLS suite returned plan `1..60` and passed in the rollback-only transaction described above. The standard `supabase test db --linked` command remains Docker-dependent. Whole-project lint reports an error in Supabase's built-in `extensions.domain_type_is`; the NYNSA-owned functions had no findings in that lint result. A schema-filtered lint attempt could not establish its temporary database connection.
 - The new project is on the free nano tier; it may pause after inactivity and has no automatic backups. Do not treat it as a production database for major businesses.
 - Production frontend is deployed at https://nynsa-tech-platform.vercel.app. Its `/api/*` rewrite reaches Render.
