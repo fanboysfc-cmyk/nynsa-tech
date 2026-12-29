@@ -17,6 +17,13 @@ def test_health():
     assert response.json()["status"] == "ok"
 
 
+def test_recovery_frontend_origin_uses_production_default_when_unconfigured(monkeypatch):
+    monkeypatch.setattr(settings, "frontend_origin", "")
+    monkeypatch.setattr(settings, "app_env", "production")
+
+    assert settings.recovery_frontend_origin == "https://nynsa-tech-platform.vercel.app"
+
+
 def test_production_responses_include_security_headers(monkeypatch):
     monkeypatch.setattr(settings, "app_env", "production")
 

@@ -715,7 +715,7 @@ async def auth_recover(payload: RecoveryRequest, request: Request):
         raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Password recovery is not configured.")
     client_ip = request_ip(request)
     try:
-        recovery_redirect = f"{settings.frontend_origin.rstrip('/')}/"
+        recovery_redirect = f"{settings.recovery_frontend_origin.rstrip('/')}/"
         await supabase_auth.recover_password(
             payload.email.strip().lower(),
             client_ip,

@@ -33,7 +33,7 @@ Supabase project.
 
 ## Verification and deployment status
 
-- Latest local checks: 55 Python tests passed; `npm run build`, JavaScript syntax validation for both frontend entry points, and `git diff --check` passed.
+- Latest local checks: 56 Python tests passed; `npm run build`, JavaScript syntax validation for both frontend entry points, and `git diff --check` passed.
 - Docker Desktop's Linux engine pipe was unavailable, so `supabase test db` could not connect to local PostgreSQL. As a workaround, the new migration and expanded 60-assertion pgTAP suite passed against the linked Supabase database inside a single `BEGIN`/`ROLLBACK` transaction; the migration was not applied or persisted.
 - The administrator bootstrap migration was applied on 2026-12-28 at 19:44:45 UTC. The database-enforced registration window is OPEN until 2026-12-29 at 19:44:45 UTC and will close permanently at that deadline or after all five seats are filled.
 - Render has the private `PLATFORM_ADMIN_BOOTSTRAP_SECRET`; the live status endpoint confirms registration is enabled. The secret is server-side only and is never embedded in the frontend. The live status endpoint reports two administrator accounts created.

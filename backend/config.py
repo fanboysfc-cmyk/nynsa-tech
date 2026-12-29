@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     platform_admin_user_ids: str = ""
     platform_admin_bootstrap_secret: str = ""
     backend_api_url: str = "http://127.0.0.1:8000"
-    frontend_origin: str = "http://127.0.0.1:8000"
+    frontend_origin: str = ""
     supabase_database_url: str = ""
     payment_provider: str = ""
     payment_provider_secret: str = ""
@@ -39,6 +39,14 @@ class Settings(BaseSettings):
     @property
     def supabase_server_configured(self) -> bool:
         return bool(self.supabase_configured and self.supabase_secret_key)
+
+    @property
+    def recovery_frontend_origin(self) -> str:
+        if self.frontend_origin.strip():
+            return self.frontend_origin.strip()
+        if self.app_env == "production":
+            return "https://nynsa-tech-platform.vercel.app"
+        return "http://127.0.0.1:8000"
 
 
 @lru_cache
