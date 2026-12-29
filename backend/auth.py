@@ -184,13 +184,19 @@ class SupabaseAuthAdapter(AuthProvider):
             raise AuthenticationError("Please sign in again.")
         return response.json()
 
-    async def recover_password(self, email: str, client_ip: str) -> None:
+    async def recover_password(
+        self,
+        email: str,
+        client_ip: str,
+        redirect_to: str,
+    ) -> None:
         if not self.supabase_url or not self.secret_key:
             raise AuthenticationError("Authentication is not configured.")
         async with httpx.AsyncClient(timeout=15) as client:
             response = await client.post(
                 f"{self.issuer}/recover",
                 headers=self._headers(client_ip=client_ip),
+                params={"redirect_to": redirect_to},
                 json={"email": email},
             )
         if not 200 <= response.status_code < 300:

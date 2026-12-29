@@ -941,6 +941,9 @@ def test_login_page_contains_working_control_contract():
     assert "nynsatech.com" not in html
     assert "support@nynsa.tech" not in javascript
     assert "Support requests are not connected in this portal yet." in html
+    assert 'recoveryParams.get("type") === "recovery"' in javascript
+    assert "window.history.replaceState(" in javascript
+    assert 'Authorization": `Bearer ${state.recoveryToken}`' in javascript
 
 
 def test_admin_setup_page_explains_invitation_only_flow():
@@ -955,6 +958,76 @@ def test_admin_setup_page_explains_invitation_only_flow():
     assert 'src="/assets/admin-setup.js"' in html
     assert 'fetch("/api/v1/admin/bootstrap/status")' in javascript
     assert 'fetch("/api/v1/admin/bootstrap"' in javascript
+
+
+def test_password_recovery_accepts_email_otp_token_and_rejects_password_session(monkeypatch):
+    user_id = "20000000-0000-0000-0000-000000000020"
+    updates = []
+    completed = []
+    events = []
+
+    class FakeRepository:
+        async def get_profile(self):
+            return {"id": user_id, "disabled": False, "must_change_password": False}
+
+    class FakeSystemRepository:
+        async def complete_password_change(self, subject):
+            completed.append(subject)
+
+    async def verify_access_token(token, client_ip):
+        return {
+            "sub": (
+                user_id
+                if token != "mismatch"
+                else "30000000-0000-0000-0000-000000000030"
+            ),
+            "aal": "aal1",
+            "amr": [{"method": token}],
+        }
+
+    async def update_password(token, password, client_ip):
+        updates.append((token, password))
+
+    async def record_event(*args, **kwargs):
+        events.append((args, kwargs))
+
+    monkeypatch.setattr(platform_app.settings, "supabase_url", "https://database.example")
+    monkeypatch.setattr(platform_app.settings, "supabase_anon_key", "publishable")
+    monkeypatch.setattr(platform_app.settings, "supabase_secret_key", "server-secret")
+    monkeypatch.setattr(platform_app.supabase_auth, "verify_access_token", verify_access_token)
+    monkeypatch.setattr(platform_app.supabase_auth, "update_password", update_password)
+    monkeypatch.setattr(platform_app, "platform_repository", lambda _: FakeRepository())
+    monkeypatch.setattr(platform_app, "system_repository", lambda: FakeSystemRepository())
+    monkeypatch.setattr(platform_app, "record_auth_event", record_event)
+    monkeypatch.setattr(platform_app, "request_ip", lambda _: "203.0.113.20")
+    platform_app.app.dependency_overrides[platform_app.identity_from_header] = lambda: user_id
+
+    try:
+        response = client.post(
+            "/api/v1/auth/reset-password",
+            headers={"Authorization": "Bearer otp"},
+            json={"password": "ChangedPassword1!"},
+        )
+        denied = client.post(
+            "/api/v1/auth/reset-password",
+            headers={"Authorization": "Bearer password"},
+            json={"password": "ChangedPassword2!"},
+        )
+        mismatched_subject = client.post(
+            "/api/v1/auth/reset-password",
+            headers={"Authorization": "Bearer mismatch"},
+            json={"password": "ChangedPassword3!"},
+        )
+    finally:
+        platform_app.app.dependency_overrides.pop(platform_app.identity_from_header, None)
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "password_updated"}
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "MFA_REQUIRED"
+    assert mismatched_subject.status_code == 401
+    assert updates == [("otp", "ChangedPassword1!")]
+    assert completed == [user_id]
 
 
 def _configure_admin_bootstrap(monkeypatch, bootstrap_secret="test-bootstrap-secret-with-at-least-32-chars"):

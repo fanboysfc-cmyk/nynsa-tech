@@ -715,7 +715,12 @@ async def auth_recover(payload: RecoveryRequest, request: Request):
         raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Password recovery is not configured.")
     client_ip = request_ip(request)
     try:
-        await supabase_auth.recover_password(payload.email.strip().lower(), client_ip)
+        recovery_redirect = f"{settings.frontend_origin.rstrip('/')}/"
+        await supabase_auth.recover_password(
+            payload.email.strip().lower(),
+            client_ip,
+            recovery_redirect,
+        )
     except AuthenticationError as exc:
         raise PlatformError(503, "RECOVERY_UNAVAILABLE", "Password recovery is unavailable.") from exc
     await record_auth_event(
@@ -1032,7 +1037,18 @@ async def auth_reset_password(
     try:
         claims = await supabase_auth.verify_access_token(token, client_ip)
         profile = await platform_repository(authorization).get_profile()
-        if claims.get("aal") != "aal2" and not profile.get("must_change_password"):
+        amr = claims.get("amr")
+        email_otp_verified = isinstance(amr, list) and any(
+            isinstance(method, dict) and method.get("method") == "otp"
+            for method in amr
+        )
+        if str(claims.get("sub")) != user_id:
+            raise PlatformError(401, "UNAUTHENTICATED", "Please sign in again.")
+        if (
+            claims.get("aal") != "aal2"
+            and not profile.get("must_change_password")
+            and not email_otp_verified
+        ):
             raise PlatformError(403, "MFA_REQUIRED", "Verify with your authenticator first.")
         await supabase_auth.update_password(token, payload.password, client_ip)
         await system_repository().complete_password_change(user_id)

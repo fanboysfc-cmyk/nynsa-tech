@@ -12,6 +12,7 @@ const state = {
   pendingMfaToken: null,
   pendingMfaFactorId: null,
   pendingMfaContext: null,
+  recoveryToken: null,
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -165,9 +166,15 @@ function setAuthState(nextState) {
   }
 
   if (nextState === AUTH_STATES.PASSWORD_CHANGE) {
-    $("#auth-eyebrow").textContent = "Secure your account";
-    $("#auth-heading").textContent = "Change your temporary password";
-    $("#auth-description").textContent = "Choose a new password before continuing to your workspace.";
+    $("#auth-eyebrow").textContent = state.recoveryToken
+      ? "Account recovery"
+      : "Secure your account";
+    $("#auth-heading").textContent = state.recoveryToken
+      ? "Choose a new password"
+      : "Change your temporary password";
+    $("#auth-description").textContent = state.recoveryToken
+      ? "Your recovery link is verified. Set a new password to finish resetting your account."
+      : "Choose a new password before continuing to your workspace.";
   }
 }
 
@@ -909,6 +916,25 @@ $("#password-change-form").addEventListener("submit", async (event) => {
   submit.textContent = "Saving password…";
   showAuthMessage("");
   try {
+    if (state.recoveryToken) {
+      const response = await fetch("/api/v1/auth/reset-password", {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${state.recoveryToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({password: values.password}),
+      });
+      const body = await response.json();
+      if (!response.ok) {
+        throw new Error(body.error?.message || "Password reset could not be completed.");
+      }
+      state.recoveryToken = null;
+      form.reset();
+      setAuthState(AUTH_STATES.BUSINESS_LOGIN);
+      showToast("Password reset. Sign in with your new password.");
+      return;
+    }
     await api("/api/v1/auth/reset-password", {
       method: "POST",
       body: JSON.stringify({password: values.password}),
@@ -1006,7 +1032,39 @@ document.querySelectorAll(".password-toggle").forEach((button) => {
 
 setAuthState(AUTH_STATES.BUSINESS_LOGIN);
 
-if (state.accessToken || state.developmentToken) {
+const recoveryParams = new URLSearchParams(window.location.hash.slice(1));
+if (recoveryParams.get("type") === "recovery") {
+  const recoveryToken = recoveryParams.get("access_token");
+  window.history.replaceState(
+    null,
+    document.title,
+    `${window.location.pathname}${window.location.search}`,
+  );
+  for (const key of [
+    "nynsa-access-token",
+    "nynsa-refresh-token",
+    "nynsa-development-token",
+    "nynsa-business-id",
+    "nynsa-branch-id",
+    "nynsa-portal",
+    "nynsa-position",
+    "nynsa-destination",
+    "nynsa-must-change-password",
+  ]) {
+    sessionStorage.removeItem(key);
+  }
+  state.accessToken = null;
+  state.refreshToken = null;
+  state.developmentToken = null;
+  state.businessId = null;
+  state.branchId = null;
+  if (recoveryToken && !recoveryParams.has("error")) {
+    state.recoveryToken = recoveryToken;
+    setAuthState(AUTH_STATES.PASSWORD_CHANGE);
+  } else {
+    showAuthMessage("This password reset link is invalid or expired. Request a new one.");
+  }
+} else if (state.accessToken || state.developmentToken) {
   if (state.mustChangePassword) {
     setAuthState(AUTH_STATES.PASSWORD_CHANGE);
   } else api("/api/v1/me")

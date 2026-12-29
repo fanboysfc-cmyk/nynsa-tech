@@ -152,8 +152,9 @@ def test_password_recovery_rejects_auth_provider_errors(monkeypatch, status_code
         async def __aexit__(self, *args):
             return None
 
-        async def post(self, url, *, headers, json):
+        async def post(self, url, *, headers, params, json):
             assert url == "https://database.example/auth/v1/recover"
+            assert params == {"redirect_to": "https://nynsa-tech.example/"}
             assert json == {"email": "admin@example.com"}
             return FakeResponse(status_code)
 
@@ -161,7 +162,13 @@ def test_password_recovery_rejects_auth_provider_errors(monkeypatch, status_code
     auth = SupabaseAuthAdapter("https://database.example", secret_key="server-secret")
 
     with pytest.raises(AuthenticationError, match="Password recovery is unavailable"):
-        asyncio.run(auth.recover_password("admin@example.com", "198.51.100.5"))
+        asyncio.run(
+            auth.recover_password(
+                "admin@example.com",
+                "198.51.100.5",
+                "https://nynsa-tech.example/",
+            )
+        )
 
 
 def test_password_recovery_accepts_auth_provider_success(monkeypatch):
@@ -172,8 +179,9 @@ def test_password_recovery_accepts_auth_provider_success(monkeypatch):
         async def __aexit__(self, *args):
             return None
 
-        async def post(self, url, *, headers, json):
+        async def post(self, url, *, headers, params, json):
             assert url == "https://database.example/auth/v1/recover"
+            assert params == {"redirect_to": "https://nynsa-tech.example/"}
             assert json == {"email": "admin@example.com"}
             return FakeResponse(200)
 
@@ -181,7 +189,11 @@ def test_password_recovery_accepts_auth_provider_success(monkeypatch):
     auth = SupabaseAuthAdapter("https://database.example", secret_key="server-secret")
 
     assert asyncio.run(
-        auth.recover_password("admin@example.com", "198.51.100.5")
+        auth.recover_password(
+            "admin@example.com",
+            "198.51.100.5",
+            "https://nynsa-tech.example/",
+        )
     ) is None
 
 
