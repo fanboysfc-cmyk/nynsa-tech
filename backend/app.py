@@ -244,6 +244,20 @@ async def auth_validation_error_handler(request: Request, exc: RequestValidation
             status_code=401,
             content={"error": {"code": "AUTH_INVALID", "message": "Those details don’t match."}},
         )
+    if request.url.path == "/api/v1/admin/bootstrap":
+        return JSONResponse(
+            status_code=422,
+            content={
+                "error": {
+                    "code": "ADMIN_BOOTSTRAP_INVALID",
+                    "message": (
+                        "Check that the email is valid, your name is 2-120 characters, "
+                        "your password is 12-128 characters with uppercase, lowercase, "
+                        "a number, and a symbol, and the setup code is 32-256 characters."
+                    ),
+                }
+            },
+        )
     from fastapi.exception_handlers import request_validation_exception_handler
     return await request_validation_exception_handler(request, exc)
 

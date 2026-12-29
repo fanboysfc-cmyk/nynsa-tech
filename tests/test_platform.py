@@ -985,6 +985,18 @@ def _admin_bootstrap_payload(**overrides):
     }
 
 
+def test_admin_bootstrap_validation_returns_safe_guidance():
+    payload = _admin_bootstrap_payload(password="lowercasepassword123")
+
+    response = client.post("/api/v1/admin/bootstrap", json=payload)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "ADMIN_BOOTSTRAP_INVALID"
+    assert "password is 12-128 characters" in response.json()["error"]["message"]
+    assert payload["password"] not in response.text
+    assert payload["bootstrap_key"] not in response.text
+
+
 def test_admin_bootstrap_wrong_code_is_audited_and_does_not_create_user(monkeypatch):
     _configure_admin_bootstrap(monkeypatch)
     events = []
