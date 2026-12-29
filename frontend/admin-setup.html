@@ -50,7 +50,7 @@
             <label>Full name
               <input name="display_name" autocomplete="name" required minlength="2" maxlength="120" disabled>
             </label>
-            <label>Assigned username
+            <label>Choose a username
               <input name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z][A-Za-z0-9._-]{2,31}" disabled>
             </label>
             <label>Email address
@@ -59,6 +59,9 @@
             <label>Initial password
               <input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="128" disabled>
             </label>
+            <label>Confirm password
+              <input name="confirm_password" type="password" autocomplete="new-password" required minlength="12" maxlength="128" disabled>
+            </label>
             <p class="form-help">Use at least 12 characters with uppercase, lowercase, a number, and a symbol. You must change this password before entering the dashboard and enroll an authenticator.</p>
             <label>One-time setup code provided by NYNSA
               <input name="bootstrap_key" type="password" autocomplete="off" spellcheck="false" required minlength="32" maxlength="256" disabled>
@@ -66,6 +69,12 @@
             <p class="form-help">Never enter an existing account password or authenticator code here. NYNSA will not ask you to send this setup code by email or chat.</p>
             <button class="submit-button" type="submit" disabled>Create administrator account</button>
           </form>
+          <section class="login-form" id="admin-created-result" aria-live="polite" hidden>
+            <p class="auth-lede">Your administrator account is ready. Save this NYNSA ID; it will not be shown again.</p>
+            <p><strong>Your NYNSA ID</strong></p>
+            <p class="admin-nynsa-id" id="admin-created-id"></p>
+            <a class="submit-button administrator-link" href="/admin-login.html">Continue to administrator sign in</a>
+          </section>
 
           <a class="administrator-link" href="/">Return to NYNSA TECH sign in</a>
         </div>

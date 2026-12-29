@@ -1103,6 +1103,17 @@ document.querySelectorAll(".password-toggle").forEach((button) => {
 
 setAuthState(AUTH_STATES.LOGIN);
 
+const pendingAdminEnrollment = sessionStorage.getItem("nynsa-admin-mfa-enrollment");
+if (pendingAdminEnrollment) {
+  sessionStorage.removeItem("nynsa-admin-mfa-enrollment");
+  try {
+    beginMfaEnrollment(JSON.parse(pendingAdminEnrollment))
+      .catch((error) => showAuthMessage(error.message));
+  } catch {
+    showAuthMessage("Authenticator setup could not be started. Please sign in again.");
+  }
+}
+
 const recoveryParams = new URLSearchParams(window.location.hash.slice(1));
 const isUsernameRecoveryLink = recoveryParams.get("type") === "magiclink";
 if (isUsernameRecoveryLink) {

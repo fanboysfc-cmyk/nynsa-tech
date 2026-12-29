@@ -145,6 +145,31 @@ select throws_ok(
   'duplicate key value violates unique constraint "platform_admins_one_per_position"',
   'the database rejects a second administrator for the same position'
 );
+select has_column('nynsa','platform_admins','nynsa_id','platform administrator sign-in ID is persisted');
+select has_index(
+  'nynsa',
+  'platform_admins',
+  'platform_admins_nynsa_id_ci_unique',
+  'administrator IDs are unique ignoring case'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admins
+   where nynsa_id ~ '^NYN-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$'),
+  5,
+  'each seeded administrator receives a generated NYNSA ID'
+);
+select is(
+  (select count(distinct nynsa_id)::int from nynsa.platform_admins),
+  5,
+  'all generated administrator IDs are distinct'
+);
+select ok(
+  has_function_privilege('service_role','nynsa.resolve_platform_admin_email(text)','EXECUTE')
+  and not has_function_privilege('authenticated','nynsa.resolve_platform_admin_email(text)','EXECUTE')
+  and has_function_privilege('service_role','nynsa.platform_admin_nynsa_id_for_user(uuid)','EXECUTE')
+  and not has_function_privilege('authenticated','nynsa.platform_admin_nynsa_id_for_user(uuid)','EXECUTE'),
+  'only the server role can resolve administrator identity data'
+);
 select ok(has_schema_privilege('service_role','nynsa','USAGE'),'server role can invoke the platform API schema');
 select ok(
   has_table_privilege('service_role','nynsa.products','SELECT'),

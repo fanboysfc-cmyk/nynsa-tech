@@ -2,9 +2,9 @@
 
 ## Implemented in the repository
 
-- A unified username/password sign-in backed by Supabase Auth. The API resolves usernames through a service-only database function; verified users select among their active business contexts when needed, and administrator role/position remain database-derived.
-- Username recovery verifies the registered email through Supabase OTP or magic-link delivery, reveals the username only after server-side token verification, and ends the temporary Auth session. Password recovery remains a separate verified email-link flow.
-- Administrator bootstrap collects an administrator-assigned username. Business invitation acceptance assigns the invitation username only if the Auth profile does not already have a global username; existing accounts receive deterministic non-email-derived recovery handles.
+- Business username/password sign-in remains separate from the platform administrator portal. The administrator portal uses a database-generated NYNSA ID plus password and MFA; a service-only database function resolves the ID to its private Supabase Auth email, and position/active status remain database-derived.
+- Username recovery verifies the registered email through Supabase OTP or magic-link delivery, reveals the username only after server-side token verification, and ends the temporary Auth session. Administrator NYNSA ID recovery requires a verified email-OTP claim and active administrator record, reveals only the ID, and revokes the temporary Auth session. Password recovery remains a separate verified email-link flow.
+- Restricted administrator bootstrap collects a chosen username, recovery email, and confirmed password, and displays the generated NYNSA ID once. Business invitation acceptance assigns an invitation username only if the Auth profile does not already have a global username; existing accounts receive deterministic non-email-derived recovery handles.
 - Business context and role are selected or derived from the authenticated account's active database memberships; users cannot grant themselves access by typing a company, branch, or role.
 - JWT verification, business/branch membership checks, MFA enforcement for owners, managers and administrators, session refresh/logout, password recovery, and forced password-change handling.
 - First-time TOTP setup has a restricted API flow and accessible enrollment screen deployed in commit `371cee1`; the setup token does not establish a workspace session, which is only issued after verified MFA and context refresh.
@@ -26,6 +26,8 @@ Supabase project.
 The username-authentication release (GitHub PR #1, commit `d913dd5`) is also
 deployed to both services, and migration
 `20261229170000_username_authentication.sql` is recorded in Supabase.
+The administrator NYNSA ID follow-on is currently awaiting validation and
+deployment. Its migration is not applied to the production database.
 
 ## Incomplete product workflows
 
@@ -38,7 +40,8 @@ deployed to both services, and migration
 
 ## Verification and deployment status
 
-- Latest local checks: 61 Python tests passed; `npm run build`, JavaScript syntax validation for both frontend entry points, and `git diff --check` passed.
+- Latest local checks: 65 Python tests passed; backend compilation, frontend syntax validation for the business app and both administrator pages, `npm run build`, and `git diff --check` passed.
+- The current administrator NYNSA ID changes pass the local Python tests, backend compilation, frontend syntax checks, and Vercel build. Production migration dry-run reports only `20261229191500_admin_nynsa_id_authentication.sql` as pending. The workstation's Docker Desktop engine is unavailable, so this change still needs the isolated database/RLS CI job before it can be applied.
 - GitHub Actions passed all backend, frontend, and isolated Supabase migration/RLS jobs for release commit `d913dd5`. The PR's first database run found and fixed a pgTAP index assertion; the passing CI run validated the migration and full database test suite on a clean local Supabase instance.
 - Migration `20261229170000_username_authentication.sql` is applied and recorded in the linked Supabase project. Render deployment `dep-dcput1vlot8c739mkfk0` and Vercel production deployment `dpl_A9DTFXDN7EBfCqoW6XTDqm5a2NZq` are live from release commit `d913dd5`.
 - Post-deployment checks returned HTTP 200 for the Vercel home and administrator setup pages and Render `/health`; the username login route is present, and `/docs`, `/redoc`, and `/openapi.json` return 404. Vercel's CSP, `X-Content-Type-Options`, and `X-Frame-Options` headers were confirmed.

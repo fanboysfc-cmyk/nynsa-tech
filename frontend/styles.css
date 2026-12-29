@@ -280,6 +280,20 @@ input:focus, select:focus, textarea:focus {
 
 .administrator-link:hover { color: var(--text); }
 
+.admin-nynsa-id {
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--ivory);
+  color: var(--text);
+  padding: 14px;
+  font-family: ui-monospace, "Cascadia Code", "Segoe UI Mono", monospace;
+  font-size: 1.25rem;
+  font-weight: 800;
+  letter-spacing: .08em;
+  text-align: center;
+}
+
 .auth-message {
   margin: 0 0 20px;
   border-left: 3px solid var(--error);

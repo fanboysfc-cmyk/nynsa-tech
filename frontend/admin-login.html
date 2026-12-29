@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b100d">
+  <title>NYNSA TECH | Administrator Sign In</title>
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <main class="auth-layout">
+    <section class="brand-panel" aria-label="NYNSA TECH">
+      <a class="brand" href="/" aria-label="NYNSA TECH home">
+        <span class="brand-mark" aria-hidden="true">N</span>
+        <span class="brand-name">NYNSA TECH</span>
+      </a>
+      <div class="brand-content">
+        <p class="brand-context">Restricted platform access</p>
+        <h1>Administrator access starts with your NYNSA ID.</h1>
+        <p class="brand-lede">Your NYNSA ID identifies your administrator account. Your recovery email stays private and is used only to verify account recovery.</p>
+      </div>
+      <div class="brand-footer">NYNSA TECH platform administration.</div>
+    </section>
+
+    <section class="auth-panel" aria-labelledby="admin-auth-heading">
+      <div class="auth-shell">
+        <header class="auth-header">
+          <div class="auth-logo-mobile">
+            <span class="brand-mark" aria-hidden="true">N</span>
+            <strong>NYNSA TECH</strong>
+          </div>
+        </header>
+        <div class="auth-content">
+          <p class="auth-context">NYNSA TECH</p>
+          <h2 id="admin-auth-heading">Administrator sign in</h2>
+          <p class="auth-lede">Sign in with your NYNSA ID and password.</p>
+          <p class="auth-message" id="admin-auth-message" role="alert" hidden></p>
+
+          <form id="admin-login-form" class="login-form" method="post">
+            <label>NYNSA ID
+              <input name="nynsa_id" autocomplete="username" required minlength="13" maxlength="13" pattern="NYN-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}" placeholder="NYN-XXXX-XXXX">
+            </label>
+            <label>Password
+              <span class="password-field">
+                <input name="password" type="password" autocomplete="current-password" required minlength="8" maxlength="128">
+                <button class="password-toggle" type="button" data-password-target="admin-login-form" aria-label="Show password">Show</button>
+              </span>
+            </label>
+            <label id="admin-mfa-field" hidden>Authenticator code
+              <input name="mfa_code" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" autocomplete="one-time-code" disabled>
+            </label>
+            <button class="submit-button" type="submit">Sign in</button>
+          </form>
+
+          <section class="login-form" id="admin-recovery-choice" hidden>
+            <p class="auth-lede">Verify your recovery email to retrieve your NYNSA ID, or request a password reset.</p>
+            <button class="submit-button" id="recover-admin-id-button" type="button">Recover NYNSA ID</button>
+            <button class="submit-button" id="recover-admin-password-button" type="button">Reset password</button>
+          </section>
+
+          <form id="admin-id-recovery-form" class="login-form" method="post" hidden>
+            <label>Recovery email
+              <input name="email" type="email" autocomplete="email" required maxlength="254">
+            </label>
+            <label id="admin-id-code-field" hidden>Verification code
+              <input name="code" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" autocomplete="one-time-code" disabled>
+            </label>
+            <button class="submit-button" type="submit">Send verification email</button>
+            <button class="back-button" type="button" data-admin-back-signin>Back to sign in</button>
+          </form>
+
+          <form id="admin-password-recovery-form" class="login-form" method="post" hidden>
+            <label>Recovery email
+              <input name="email" type="email" autocomplete="email" required maxlength="254">
+            </label>
+            <button class="submit-button" type="submit">Send password reset link</button>
+            <button class="back-button" type="button" data-admin-back-signin>Back to sign in</button>
+          </form>
+
+          <section class="login-form" id="admin-recovered-id" aria-live="polite" hidden>
+            <p class="auth-lede">Your verified administrator account has this NYNSA ID:</p>
+            <p class="admin-nynsa-id" id="admin-recovered-id-value"></p>
+            <button class="back-button" id="admin-recovery-back" type="button">Back to sign in</button>
+          </section>
+
+          <div class="form-actions">
+            <button class="text-button" id="admin-recovery-link" type="button">Forgot NYNSA ID or password?</button>
+          </div>
+          <a class="administrator-link" href="/">Business sign in</a>
+          <a class="administrator-link" href="/admin-setup.html">Invited? Complete administrator setup</a>
+        </div>
+        <footer class="auth-footer">
+          <span>© 2026 NYNSA TECH</span>
+          <a href="/api/v1/health" target="_blank" rel="noopener">System status</a>
+        </footer>
+      </div>
+    </section>
+  </main>
+  <noscript><p class="form-help">JavaScript is required for secure administrator sign in.</p></noscript>
+  <script type="module" src="/assets/admin-login.js"></script>
+</body>
+</html>

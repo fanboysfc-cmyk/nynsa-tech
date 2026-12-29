@@ -97,6 +97,10 @@ class UsernameRecoveryVerifyRequest(UsernameRecoveryRequest):
     code: str = Field(pattern=r"^[0-9]{6}$")
 
 
+class AdminIdRecoveryVerifyRequest(UsernameRecoveryRequest):
+    code: str = Field(pattern=r"^[0-9]{6}$")
+
+
 class UsernameRecoveryLinkRequest(BaseModel):
     access_token: str = Field(min_length=20, max_length=8192)
 
@@ -119,10 +123,19 @@ class MfaEnrollmentVerificationRequest(BaseModel):
 
 
 class AdminLoginRequest(BaseModel):
-    email: str = Field(min_length=3, max_length=254)
-    position: str = Field(min_length=2, max_length=100)
+    nynsa_id: str = Field(min_length=13, max_length=13)
     password: str = Field(min_length=8, max_length=128)
     mfa_code: str | None = Field(default=None, pattern=r"^[0-9]{6}$")
+
+    @model_validator(mode="after")
+    def normalize_nynsa_id(self):
+        self.nynsa_id = self.nynsa_id.strip().upper()
+        if not re.fullmatch(
+            r"NYN-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}",
+            self.nynsa_id,
+        ):
+            raise ValueError("Enter a valid NYNSA ID")
+        return self
 
 
 AdminPosition = Literal[
@@ -140,6 +153,7 @@ class AdminBootstrapRequest(BaseModel):
     display_name: str = Field(min_length=2, max_length=120)
     position: AdminPosition
     password: str = Field(min_length=12, max_length=128)
+    confirm_password: str = Field(min_length=12, max_length=128)
     bootstrap_key: str = Field(min_length=32, max_length=256)
 
     @model_validator(mode="after")
@@ -147,6 +161,8 @@ class AdminBootstrapRequest(BaseModel):
         self.email = self.email.strip().lower()
         self.username = self.username.strip().lower()
         self.display_name = " ".join(self.display_name.split())
+        if self.password != self.confirm_password:
+            raise ValueError("Passwords do not match")
         if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", self.email):
             raise ValueError("Enter a valid administrator email address")
         if not re.fullmatch(r"[a-z][a-z0-9._-]{2,31}", self.username):
@@ -707,6 +723,14 @@ async def sign_out_unreleased_session(session: dict, client_ip: str) -> None:
         logger.exception("Unable to revoke an authentication session that was not issued")
 
 
+def email_otp_verified(claims: dict) -> bool:
+    amr = claims.get("amr")
+    return isinstance(amr, list) and any(
+        isinstance(method, dict) and method.get("method") == "otp"
+        for method in amr
+    )
+
+
 @app.get("/api/v1/health")
 def health():
     return {
@@ -849,9 +873,7 @@ async def username_login(payload: UsernameLoginRequest, request: Request):
                 actor_id=user_id,
             )
         admin = await repository.get_platform_admin(user_id)
-        contexts = [] if admin and admin.get("is_active") else username_login_contexts(
-            await repository.list_memberships()
-        )
+        contexts = username_login_contexts(await repository.list_memberships())
     except PlatformError:
         await sign_out_unreleased_session(probe_session, client_ip)
         raise
@@ -872,15 +894,13 @@ async def username_login(payload: UsernameLoginRequest, request: Request):
         ) from exc
 
     await sign_out_unreleased_session(probe_session, client_ip)
-    if admin and admin.get("is_active"):
-        return await admin_login(
-            AdminLoginRequest(
-                email=email,
-                position=str(admin.get("position", "")),
-                password=payload.password,
-                mfa_code=payload.mfa_code,
-            ),
+    if admin and admin.get("is_active") and not contexts:
+        await reject_login(
             request,
+            username,
+            client_ip,
+            "authentication.username_sign_in_failed",
+            actor_id=user_id,
         )
 
     if payload.business_uid or payload.position:
@@ -1031,7 +1051,10 @@ async def username_recovery_verify(
             session["access_token"],
             client_ip,
         )
-        if normalized_label(str(claims.get("email", ""))) != normalized_label(payload.email):
+        if (
+            normalized_label(str(claims.get("email", ""))) != normalized_label(payload.email)
+            or not email_otp_verified(claims)
+        ):
             raise AuthenticationError("The verification code is invalid or expired.")
         username = await system_repository().get_username_for_user(str(claims["sub"]))
         if not username:
@@ -1116,6 +1139,206 @@ async def username_recovery_verify_link(
             503,
             "USERNAME_RECOVERY_UNAVAILABLE",
             "Username recovery is unavailable right now.",
+        ) from exc
+    finally:
+        await sign_out_unreleased_session(session, client_ip)
+
+
+@app.post("/api/v1/auth/admin/id-recovery")
+async def admin_id_recovery_start(
+    payload: UsernameRecoveryRequest,
+    request: Request,
+):
+    if not settings.supabase_server_configured:
+        raise PlatformError(
+            503,
+            "ADMIN_ID_RECOVERY_UNAVAILABLE",
+            "NYNSA ID recovery is unavailable right now.",
+        )
+    client_ip = request_ip(request)
+    if not await check_signin_rate_limit(request, payload.email, client_ip):
+        try:
+            recovery_redirect = (
+                f"{settings.recovery_frontend_origin.rstrip('/')}/admin-login.html"
+            )
+            sent = await supabase_auth.send_email_otp(
+                payload.email,
+                client_ip,
+                recovery_redirect,
+            )
+            await record_auth_event(
+                request,
+                payload.email,
+                client_ip,
+                "SUCCESS" if sent else "REFUSED",
+                "authentication.admin_id_recovery_requested",
+            )
+        except (AuthenticationError, httpx.HTTPError) as exc:
+            raise PlatformError(
+                503,
+                "ADMIN_ID_RECOVERY_UNAVAILABLE",
+                "NYNSA ID recovery is unavailable right now.",
+            ) from exc
+    else:
+        await record_auth_event(
+            request,
+            payload.email,
+            client_ip,
+            "REFUSED",
+            "authentication.admin_id_recovery_rate_limited",
+        )
+    return {
+        "message": "If the address belongs to an administrator, check it for an ID verification code or sign-in link."
+    }
+
+
+@app.post("/api/v1/auth/admin/id-recovery/verify")
+async def admin_id_recovery_verify(
+    payload: AdminIdRecoveryVerifyRequest,
+    request: Request,
+):
+    if not settings.supabase_server_configured:
+        raise PlatformError(
+            503,
+            "ADMIN_ID_RECOVERY_UNAVAILABLE",
+            "NYNSA ID recovery is unavailable right now.",
+        )
+    client_ip = request_ip(request)
+    if await check_signin_rate_limit(request, payload.email, client_ip):
+        await record_auth_event(
+            request,
+            payload.email,
+            client_ip,
+            "REFUSED",
+            "authentication.admin_id_recovery_rate_limited",
+        )
+        raise PlatformError(
+            401,
+            "ADMIN_ID_RECOVERY_INVALID",
+            "That verification code is invalid or expired.",
+        )
+    session: dict = {}
+    try:
+        session = await supabase_auth.verify_email_otp(
+            payload.email,
+            payload.code,
+            client_ip,
+        )
+        claims = await supabase_auth.verify_access_token(
+            session["access_token"],
+            client_ip,
+        )
+        if normalized_label(str(claims.get("email", ""))) != normalized_label(payload.email):
+            raise AuthenticationError("The verification code is invalid or expired.")
+        nynsa_id = await system_repository().get_platform_admin_nynsa_id_for_user(
+            str(claims["sub"])
+        )
+        if not nynsa_id:
+            raise AuthenticationError("The verification code is invalid or expired.")
+        try:
+            await supabase_auth.sign_out_locally(session["access_token"], client_ip)
+        except (AuthenticationError, httpx.HTTPError) as exc:
+            logger.exception(
+                "Unable to revoke the temporary NYNSA ID recovery session",
+                extra={"user_id": str(claims["sub"])},
+            )
+            raise PlatformError(
+                503,
+                "ADMIN_ID_RECOVERY_UNAVAILABLE",
+                "NYNSA ID recovery is unavailable right now.",
+            ) from exc
+        session = {}
+        await record_auth_event(
+            request,
+            payload.email,
+            client_ip,
+            "SUCCESS",
+            "authentication.admin_id_recovery_completed",
+            actor_id=str(claims["sub"]),
+        )
+        return {"nynsa_id": nynsa_id}
+    except AuthenticationError as exc:
+        await record_auth_event(
+            request,
+            payload.email,
+            client_ip,
+            "FAILURE",
+            "authentication.admin_id_recovery_failed",
+        )
+        raise PlatformError(
+            401,
+            "ADMIN_ID_RECOVERY_INVALID",
+            "That verification code is invalid or expired.",
+        ) from exc
+    except (RepositoryError, httpx.HTTPError) as exc:
+        raise PlatformError(
+            503,
+            "ADMIN_ID_RECOVERY_UNAVAILABLE",
+            "NYNSA ID recovery is unavailable right now.",
+        ) from exc
+    finally:
+        await sign_out_unreleased_session(session, client_ip)
+
+
+@app.post("/api/v1/auth/admin/id-recovery/verify-link")
+async def admin_id_recovery_verify_link(
+    payload: UsernameRecoveryLinkRequest,
+    request: Request,
+):
+    if not settings.supabase_server_configured:
+        raise PlatformError(
+            503,
+            "ADMIN_ID_RECOVERY_UNAVAILABLE",
+            "NYNSA ID recovery is unavailable right now.",
+        )
+    client_ip = request_ip(request)
+    session = {"access_token": payload.access_token}
+    try:
+        claims = await supabase_auth.verify_access_token(
+            payload.access_token,
+            client_ip,
+        )
+        if not email_otp_verified(claims):
+            raise AuthenticationError("The verification link is invalid or expired.")
+        subject = str(claims["sub"])
+        nynsa_id = await system_repository().get_platform_admin_nynsa_id_for_user(subject)
+        if not nynsa_id:
+            raise AuthenticationError("The verification link is invalid or expired.")
+        if await check_signin_rate_limit(request, subject, client_ip):
+            raise AuthenticationError("The verification link is invalid or expired.")
+        try:
+            await supabase_auth.sign_out_locally(payload.access_token, client_ip)
+        except (AuthenticationError, httpx.HTTPError) as exc:
+            logger.exception(
+                "Unable to revoke the temporary NYNSA ID recovery session",
+                extra={"user_id": subject},
+            )
+            raise PlatformError(
+                503,
+                "ADMIN_ID_RECOVERY_UNAVAILABLE",
+                "NYNSA ID recovery is unavailable right now.",
+            ) from exc
+        session = {}
+        await record_auth_event(
+            request,
+            subject,
+            client_ip,
+            "SUCCESS",
+            "authentication.admin_id_recovery_completed",
+            actor_id=subject,
+        )
+        return {"nynsa_id": nynsa_id}
+    except AuthenticationError as exc:
+        raise PlatformError(
+            401,
+            "ADMIN_ID_RECOVERY_INVALID",
+            "That verification link is invalid or expired.",
+        ) from exc
+    except (RepositoryError, httpx.HTTPError) as exc:
+        raise PlatformError(
+            503,
+            "ADMIN_ID_RECOVERY_UNAVAILABLE",
+            "NYNSA ID recovery is unavailable right now.",
         ) from exc
     finally:
         await sign_out_unreleased_session(session, client_ip)
@@ -1425,17 +1648,12 @@ async def auth_reset_password(
     try:
         claims = await supabase_auth.verify_access_token(token, client_ip)
         profile = await platform_repository(authorization).get_profile()
-        amr = claims.get("amr")
-        email_otp_verified = isinstance(amr, list) and any(
-            isinstance(method, dict) and method.get("method") == "otp"
-            for method in amr
-        )
         if str(claims.get("sub")) != user_id:
             raise PlatformError(401, "UNAUTHENTICATED", "Please sign in again.")
         if (
             claims.get("aal") != "aal2"
             and not profile.get("must_change_password")
-            and not email_otp_verified
+            and not email_otp_verified(claims)
         ):
             raise PlatformError(403, "MFA_REQUIRED", "Verify with your authenticator first.")
         await supabase_auth.update_password(token, payload.password, client_ip)
@@ -1674,6 +1892,7 @@ async def admin_bootstrap(payload: AdminBootstrapRequest, request: Request):
 
     return {
         "status": "created",
+        "nynsa_id": result["nynsa_id"],
         "position": payload.position,
         "revenue_share_bps": result["revenue_share_bps"],
         "must_change_password": True,
@@ -1794,14 +2013,32 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
     if not settings.supabase_server_configured:
         raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Administrator sign-in is not configured.")
     client_ip = request_ip(request)
-    email = payload.email.strip().lower()
-    if await check_signin_rate_limit(request, email, client_ip):
+    nynsa_id = payload.nynsa_id
+    if await check_signin_rate_limit(request, nynsa_id, client_ip):
         await record_auth_event(
-            request, email, client_ip, "REFUSED", "authentication.admin_sign_in_rate_limited"
+            request, nynsa_id, client_ip, "REFUSED", "authentication.admin_sign_in_rate_limited"
         )
         raise PlatformError(401, "AUTH_INVALID", "Those details don’t match.")
 
     try:
+        email = await system_repository().resolve_platform_admin_email(nynsa_id)
+        if not email:
+            await reject_login(
+                request,
+                nynsa_id,
+                client_ip,
+                "authentication.admin_sign_in_failed",
+            )
+        if await check_signin_rate_limit(request, email, client_ip):
+            await record_auth_event(
+                request,
+                nynsa_id,
+                client_ip,
+                "REFUSED",
+                "authentication.admin_sign_in_rate_limited",
+            )
+            raise PlatformError(401, "AUTH_INVALID", "Those details don’t match.")
+
         session = await supabase_auth.sign_in_with_password(email, payload.password, client_ip)
         claims = await supabase_auth.verify_access_token(session["access_token"], client_ip)
         subject = str(claims["sub"])
@@ -1812,11 +2049,10 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
             not profile
             or not admin
             or not admin.get("is_active")
-            or normalized_label(admin.get("position", "")) != normalized_label(payload.position)
         ):
             await sign_out_unreleased_session(session, client_ip)
             return await reject_login(
-                request, email, client_ip, "authentication.admin_sign_in_failed", actor_id=subject
+                request, nynsa_id, client_ip, "authentication.admin_sign_in_failed", actor_id=subject
             )
 
         verified_session = await complete_mfa_if_required(
@@ -1828,7 +2064,7 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
         if verified_session is None:
             await record_auth_event(
                 request,
-                email,
+                nynsa_id,
                 client_ip,
                 "REFUSED",
                 "authentication.admin_mfa_required",
@@ -1845,17 +2081,16 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
             not verified_profile
             or not verified_admin
             or not verified_admin.get("is_active")
-            or normalized_label(verified_admin.get("position", "")) != normalized_label(payload.position)
         ):
             await sign_out_unreleased_session(verified_session, client_ip)
             return await reject_login(
-                request, email, client_ip, "authentication.admin_sign_in_failed", actor_id=subject
+                request, nynsa_id, client_ip, "authentication.admin_sign_in_failed", actor_id=subject
             )
     except MfaEnrollmentRequired as exc:
         try:
             await record_auth_event(
                 request,
-                email,
+                nynsa_id,
                 client_ip,
                 "REFUSED",
                 "authentication.admin_mfa_enrollment_required",
@@ -1873,7 +2108,7 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
         }
     except AuthenticationError as exc:
         await sign_out_unreleased_session(locals().get("session", {}), client_ip)
-        await reject_login(request, email, client_ip, "authentication.admin_sign_in_failed")
+        await reject_login(request, nynsa_id, client_ip, "authentication.admin_sign_in_failed")
     except (RepositoryError, httpx.HTTPError) as exc:
         await sign_out_unreleased_session(locals().get("session", {}), client_ip)
         raise PlatformError(
@@ -1883,7 +2118,7 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
     try:
         await record_auth_event(
             request,
-            email,
+            nynsa_id,
             client_ip,
             "SUCCESS",
             "authentication.admin_sign_in",
