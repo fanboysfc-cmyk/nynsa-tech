@@ -28,6 +28,8 @@ body {
 
 button, input, select, textarea { font: inherit; }
 button, a { -webkit-tap-highlight-color: transparent; }
+button { transition: opacity 140ms ease; }
+button:active:not(:disabled) { opacity: .82; }
 
 .auth-layout {
   min-height: 100vh;

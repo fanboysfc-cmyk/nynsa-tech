@@ -916,6 +916,7 @@ def test_retailos_adapter_is_not_claimed_connected_in_development():
 def test_login_page_contains_working_control_contract():
     html = Path("frontend/index.html").read_text(encoding="utf-8")
     javascript = Path("frontend/app.js").read_text(encoding="utf-8")
+    stylesheet = Path("frontend/styles.css").read_text(encoding="utf-8")
     required_ids = [
         "administrator-form",
         "business-form",
@@ -948,6 +949,8 @@ def test_login_page_contains_working_control_contract():
     assert "nynsatech.com" not in html
     assert "support@nynsa.tech" not in javascript
     assert "Support requests are not connected in this portal yet." in html
+    assert "button { transition: opacity 140ms ease; }" in stylesheet
+    assert "button:active:not(:disabled) { opacity: .82; }" in stylesheet
     assert 'recoveryParams.get("type") === "recovery"' in javascript
     assert "window.history.replaceState(" in javascript
     assert 'Authorization": `Bearer ${state.recoveryToken}`' in javascript

@@ -26,7 +26,7 @@ Supabase project.
 
 - The five NYNSA administrator dashboards are live. The production bootstrap status currently reports two of five administrator accounts created; each account must change its temporary password and complete MFA enrollment before accessing its dashboard.
 - Company setup, branch creation/closure, branch transfers, owner/manager staff provisioning, temporary passwords, optional staff email, and CSV onboarding are not complete.
-- Authenticator recovery and identity-checked account recovery are not complete. Supabase email authentication is enabled and SMTP has been configured, but delivery has not been independently verified in Resend or a recipient inbox. The portal now consumes Supabase recovery-link tokens and allows a verified email-OTP session to update only its own password before requiring a fresh sign-in.
+- Authenticator recovery and identity-checked account recovery are not complete. The user reports switching Supabase SMTP from Resend to Gmail; the private dashboard configuration and actual delivery have not been independently verified. The portal now consumes Supabase recovery-link tokens and allows a verified email-OTP session to update only its own password before requiring a fresh sign-in.
 - Permission overrides are stored in the schema but are not yet incorporated into the database permission evaluator.
 - Payment processing, billing changes, company orders, and broader business operations are not implemented as complete live product workflows.
 - The SQL RLS test covers platform business/branch metadata; there is no NYNSA orders table in this schema to prove order-row isolation.
@@ -34,6 +34,7 @@ Supabase project.
 ## Verification and deployment status
 
 - Latest local checks: 56 Python tests passed; `npm run build`, JavaScript syntax validation for both frontend entry points, and `git diff --check` passed.
+- On 2026-12-29, Render access logs show the reported recovery and administrator-login HTTP 503s at 15:19:42 UTC, shortly after the API process started at 15:19:36 UTC. The available logs do not include response error codes or enough detail to establish the cause. A current recovery probe using a reserved `.invalid` address returned HTTP 200 without testing email delivery; a current invalid administrator-login probe returned the expected HTTP 401, showing the rate-limit, Auth, and failure-audit path is currently responding. No real administrator credentials were tested.
 - Docker Desktop's Linux engine pipe was unavailable, so `supabase test db` could not connect to local PostgreSQL. As a workaround, the new migration and expanded 60-assertion pgTAP suite passed against the linked Supabase database inside a single `BEGIN`/`ROLLBACK` transaction; the migration was not applied or persisted.
 - The administrator bootstrap migration was applied on 2026-12-28 at 19:44:45 UTC. The database-enforced registration window is OPEN until 2026-12-29 at 19:44:45 UTC and will close permanently at that deadline or after all five seats are filled.
 - Render has the private `PLATFORM_ADMIN_BOOTSTRAP_SECRET`; the live status endpoint confirms registration is enabled. The secret is server-side only and is never embedded in the frontend. The live status endpoint reports two administrator accounts created.
@@ -48,7 +49,7 @@ Supabase project.
 - Production frontend is deployed at https://nynsa-tech-platform.vercel.app. Its `/api/*` rewrite reaches Render.
 - Render service `nynsa-tech-api` is configured with the new project's publishable and server-only API keys and deployed from commit `df6c7c2`. `/health` and `/api/v1/ready` both return HTTP 200; the readiness response confirms the database is reachable.
 - Supabase legacy `anon` and `service_role` keys remain enabled pending approval to deactivate them. The Render service now uses the new key types; no Supabase key is configured in Vercel.
-- Supabase SMTP settings have been saved for Resend and Email auth is enabled. Recovery API success is not proof of delivery; check Resend delivery events and the recipient inbox. The recovery redirect uses `https://nynsa-tech-platform.vercel.app/`, which must remain in Supabase's redirect allow-list.
+- The production recovery endpoint uses `https://nynsa-tech-platform.vercel.app/` as its redirect. Supabase's Site URL and Redirect URL allow-list were not verifiable from the available dashboard session; confirm both in Supabase before relying on recovery links. Gmail SMTP delivery is unverified; an API success response alone does not prove delivery, so confirm a real message in provider logs and the recipient inbox.
 - The deployed Render and Supabase services remain on free tiers, and Vercel is on Hobby. No paid-plan upgrade was made.
 
 Do not treat the whole platform as production-ready until the incomplete business workflows, production-tier hosting, backups/monitoring, and required tenant-isolation coverage are addressed.
