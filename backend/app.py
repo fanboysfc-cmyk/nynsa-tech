@@ -179,6 +179,32 @@ class AdminBootstrapRequest(BaseModel):
         return self
 
 
+class AdminProfileUpdateRequest(BaseModel):
+    display_name: str = Field(min_length=2, max_length=120)
+    username: str = Field(min_length=3, max_length=32)
+
+    @model_validator(mode="after")
+    def normalize_profile(self):
+        self.display_name = " ".join(self.display_name.split())
+        self.username = self.username.strip().lower()
+        if len(self.display_name) < 2:
+            raise ValueError("Enter a valid display name")
+        if not re.fullmatch(r"[a-z][a-z0-9._-]{2,31}", self.username):
+            raise ValueError("Enter a valid username")
+        return self
+
+
+class AdminRecoveryEmailRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+    @model_validator(mode="after")
+    def normalize_email(self):
+        self.email = self.email.strip().lower()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", self.email):
+            raise ValueError("Enter a valid recovery email address")
+        return self
+
+
 class AdminAnnouncementRequest(BaseModel):
     title: str = Field(min_length=3, max_length=160)
     body: str = Field(min_length=10, max_length=10000)
@@ -1927,6 +1953,116 @@ async def admin_dashboard(
             "ADMIN_DASHBOARD_UNAVAILABLE",
             "Administrator dashboard is unavailable.",
         ) from exc
+
+
+@app.patch("/api/v1/admin/profile")
+async def update_admin_profile(
+    payload: AdminProfileUpdateRequest,
+    request: Request,
+    authorization: str = Header(default="", alias="Authorization"),
+    user_id: str = Depends(identity_from_header),
+):
+    if not settings.supabase_server_configured:
+        raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Account settings are unavailable.")
+    client_ip = request_ip(request)
+    try:
+        result = await platform_repository(authorization).update_platform_admin_profile(
+            payload.model_dump()
+        )
+    except RepositoryError as exc:
+        raise PlatformError(
+            403, "ADMIN_PROFILE_UPDATE_DENIED", "Administrator profile could not be updated."
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise PlatformError(
+            503, "ADMIN_PROFILE_UPDATE_UNAVAILABLE", "Account settings are unavailable."
+        ) from exc
+
+    if result.get("ok") is not True:
+        code = result.get("code")
+        if code == "USERNAME_TAKEN":
+            raise PlatformError(409, "ADMIN_USERNAME_TAKEN", "That username is already in use.")
+        if code == "USERNAME_INVALID":
+            raise PlatformError(422, "ADMIN_USERNAME_INVALID", "Enter a valid username.")
+        if code == "DISPLAY_NAME_INVALID":
+            raise PlatformError(422, "ADMIN_DISPLAY_NAME_INVALID", "Enter a valid display name.")
+        raise PlatformError(403, "ADMIN_PROFILE_UPDATE_DENIED", "Administrator profile could not be updated.")
+
+    await record_auth_event(
+        request,
+        user_id,
+        client_ip,
+        "SUCCESS",
+        "authentication.admin_profile_updated",
+        actor_id=user_id,
+        metadata={"fields": ["display_name", "username"]},
+    )
+    return {
+        "display_name": result["display_name"],
+        "username": result["username"],
+    }
+
+
+@app.post("/api/v1/admin/recovery-email")
+async def request_admin_recovery_email_change(
+    payload: AdminRecoveryEmailRequest,
+    request: Request,
+    authorization: str = Header(default="", alias="Authorization"),
+    user_id: str = Depends(identity_from_header),
+):
+    if not settings.supabase_server_configured:
+        raise PlatformError(503, "SUPABASE_NOT_CONFIGURED", "Account settings are unavailable.")
+    if not authorization.startswith("Bearer "):
+        raise PlatformError(401, "UNAUTHENTICATED", "Please sign in again.")
+
+    client_ip = request_ip(request)
+    token = authorization.removeprefix("Bearer ").strip()
+    try:
+        claims = await supabase_auth.verify_access_token(token, client_ip)
+        if str(claims.get("sub")) != user_id:
+            raise PlatformError(401, "UNAUTHENTICATED", "Please sign in again.")
+        if claims.get("aal") != "aal2":
+            raise PlatformError(403, "MFA_REQUIRED", "Verify with your authenticator first.")
+
+        repository = platform_repository(authorization)
+        profile = await active_account_profile(repository)
+        admin = await repository.get_platform_admin(user_id)
+        if (
+            not profile
+            or profile.get("must_change_password")
+            or not admin
+            or not admin.get("is_active")
+        ):
+            raise PlatformError(
+                403, "ADMIN_PROFILE_UPDATE_DENIED", "Administrator profile could not be updated."
+            )
+
+        await supabase_auth.update_email(token, payload.email, client_ip)
+    except PlatformError:
+        raise
+    except AuthenticationError as exc:
+        raise PlatformError(
+            502,
+            "ADMIN_RECOVERY_EMAIL_UPDATE_FAILED",
+            "Supabase could not start recovery email verification. Try again later.",
+        ) from exc
+    except (RepositoryError, httpx.HTTPError) as exc:
+        raise PlatformError(
+            503, "ADMIN_PROFILE_UPDATE_UNAVAILABLE", "Account settings are unavailable."
+        ) from exc
+
+    await record_auth_event(
+        request,
+        user_id,
+        client_ip,
+        "SUCCESS",
+        "authentication.admin_recovery_email_change_requested",
+        actor_id=user_id,
+    )
+    return {
+        "status": "verification_required",
+        "message": "Confirm the email change using the verification instructions from Supabase.",
+    }
 
 
 @app.get("/api/v1/admin/announcements")

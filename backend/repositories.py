@@ -204,6 +204,24 @@ class SupabasePlatformRepository(SupabaseRepository):
             raise RepositoryError("Administrator dashboard response is invalid")
         return result
 
+    async def update_platform_admin_profile(
+        self,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(
+                f"{self.base_url}/rest/v1/rpc/update_platform_admin_profile",
+                headers=self.headers(),
+                json={
+                    "p_display_name": payload["display_name"],
+                    "p_username": payload["username"],
+                },
+            )
+        result = self.handle(response)
+        if not isinstance(result, dict):
+            raise RepositoryError("Administrator profile response is invalid")
+        return result
+
     async def is_platform_position(self, position: str) -> bool:
         async with httpx.AsyncClient(timeout=10) as client:
             response = await client.post(

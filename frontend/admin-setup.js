@@ -42,6 +42,11 @@ async function loadAdminBootstrapStatus() {
       throw new Error(body.error?.message || "Administrator setup is unavailable.");
     }
 
+    if (body.accounts_created >= 5 || body.available_positions?.length === 0) {
+      window.location.replace("/admin-login.html?setup=complete");
+      return;
+    }
+
     const positions = [
       "CEO",
       "CTO",
