@@ -287,6 +287,21 @@ class SupabaseAuthAdapter(AuthProvider):
         if response.status_code >= 400:
             raise AuthenticationError("The password could not be updated.")
 
+    async def update_email(
+        self,
+        access_token: str,
+        email: str,
+        client_ip: str,
+    ) -> None:
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.put(
+                f"{self.issuer}/user",
+                headers=self._headers(access_token, client_ip),
+                json={"email": email},
+            )
+        if response.status_code >= 400:
+            raise AuthenticationError("The recovery email could not be updated.")
+
     async def create_user(
         self,
         email: str,

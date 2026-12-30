@@ -9,6 +9,24 @@ const recoveredIdValue = document.querySelector("#admin-recovered-id-value");
 const recoveryLink = document.querySelector("#admin-recovery-link");
 const submitButton = form.querySelector('[type="submit"]');
 
+async function syncAdministratorSetupLink() {
+  const link = document.querySelector(".administrator-link[href='/admin-setup.html']");
+  try {
+    const response = await fetch("/api/v1/admin/bootstrap/status");
+    if (!response.ok) {
+      console.error("Administrator setup status returned HTTP", response.status);
+      return;
+    }
+    const status = await response.json();
+    link.hidden = status.accounts_created >= 5
+      || status.available_positions?.length === 0;
+  } catch (error) {
+    console.error("Could not check administrator setup status.", error);
+  }
+}
+
+syncAdministratorSetupLink();
+
 function showMessage(text, success = false) {
   message.textContent = text;
   message.hidden = !text;

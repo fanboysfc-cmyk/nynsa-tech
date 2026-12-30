@@ -12,6 +12,8 @@
 - Administrator bootstrap credentials are collected only on a separate, clearly labeled first-time setup page. The main sign-in document does not contain the bootstrap form or setup-code field; the setup page explicitly says it is invite-only.
 - FastAPI documentation and OpenAPI routes are disabled when `APP_ENV=production`. Vercel and Render apply a restrictive same-origin Content Security Policy and security headers; API responses are marked `no-store`.
 - Administrator dashboards use an authenticated, MFA-checked database summary function. Administrator records and Marketing announcement drafts are self-scoped under RLS; dashboards expose only their position's aggregate metrics and their own revenue allocation.
+- Each administrator dashboard shows that account's NYNSA ID and includes a prominently labeled, illustrative sample-data panel. Account settings support protected name/username changes, Supabase-confirmed recovery-email updates, and password changes; profile edits are enforced by an authenticated MFA-checked database function.
+- Administrator setup links are removed when all five positions are assigned, and the setup page redirects to administrator sign-in without disabling sign-in itself.
 - Revenue allocations use successful subscription invoices only, remain grouped by currency, and show the stated 2% unallocated remainder. Figures are indicative allocations, not payouts or legal equity.
 - Marketing and Communications can save private announcement drafts; drafts are not sent or published.
 - Per-request session/profile checks and user-token PostgREST repositories so database reads remain subject to RLS.
@@ -32,7 +34,7 @@ deployed to both services. Migration
 
 ## Incomplete product workflows
 
-- The five NYNSA administrator dashboards are live. The production bootstrap status reports two of five accounts created and three positions available. The original window expired, then was reopened once by an audited 24-hour extension through 2026-12-30 19:51 UTC; preserve existing administrators because deleting them does not extend the window.
+- The five NYNSA administrator dashboards are live. The latest verified production bootstrap status before this release had zero of five accounts created and all five positions available. The audited bootstrap window expires at 2026-12-30 19:51:02 UTC; removing accounts does not extend it.
 - Company setup, branch creation/closure, branch transfers, owner/manager staff provisioning, temporary passwords, optional staff email, and CSV onboarding are not complete.
 - Authenticator recovery is not complete. The Supabase SMTP provider and username-recovery email template remain unverified. Password and username recovery code paths are implemented, but actual Gmail delivery has not been tested with a real account.
 - Permission overrides are stored in the schema but are not yet incorporated into the database permission evaluator.
@@ -41,7 +43,7 @@ deployed to both services. Migration
 
 ## Verification and deployment status
 
-- Latest local checks: 65 Python tests passed; backend compilation, frontend syntax validation for the business app and both administrator pages, `npm run build`, and `git diff --check` passed.
+- Latest local checks before this dashboard/settings release: 69 Python tests passed; backend compilation, frontend syntax checks for the business app and both administrator pages, `npm run build`, and `git diff --check` passed. The Docker-backed SQL/RLS suite still requires CI because the local Docker engine is unavailable.
 - The administrator NYNSA ID release passed the local Python tests, backend compilation, frontend syntax checks, Vercel build, and isolated database/RLS CI. Production migration dry-run is up to date; a read-only aggregate check confirmed both existing administrator records have valid, distinct IDs without exposing personal fields.
 - GitHub Actions passed all backend, frontend, and isolated Supabase migration/RLS jobs for release commit `d913dd5`. The PR's first database run found and fixed a pgTAP index assertion; the passing CI run validated the migration and full database test suite on a clean local Supabase instance.
 - Migration `20261229170000_username_authentication.sql` is applied and recorded in the linked Supabase project. Render deployment `dep-dcput1vlot8c739mkfk0` and Vercel production deployment `dpl_A9DTFXDN7EBfCqoW6XTDqm5a2NZq` are live from release commit `d913dd5`.
@@ -50,10 +52,10 @@ deployed to both services. Migration
 - On 2026-12-29, Render access logs show the reported recovery and administrator-login HTTP 503s at 15:19:42 UTC, shortly after the API process started at 15:19:36 UTC. The available logs do not include response error codes or enough detail to establish the cause. A current recovery probe using a reserved `.invalid` address returned HTTP 200 without testing email delivery; a current invalid administrator-login probe returned the expected HTTP 401, showing the rate-limit, Auth, and failure-audit path is currently responding. No real administrator credentials were tested.
 - Docker Desktop's Linux engine pipe is unavailable on this workstation. GitHub Actions started a clean Supabase stack, applied all migrations, and passed the 68-assertion pgTAP suite without touching production fixtures.
 - The administrator bootstrap migration was applied on 2026-12-28 at 19:44:45 UTC. Its original 24-hour registration period ended at 2026-12-29 19:44:45 UTC; an explicit follow-up extended the database window through 2026-12-30 19:51:02 UTC and wrote `platform_admin.bootstrap_window_extended` to the audit table.
-- Render has the private `PLATFORM_ADMIN_BOOTSTRAP_SECRET`; it is server-side only and never embedded in the frontend. The secret is configured and the database bootstrap state is currently `OPEN` with two administrator accounts and three positions remaining.
+- Render has the private `PLATFORM_ADMIN_BOOTSTRAP_SECRET`; it is server-side only and never embedded in the frontend. The secret is configured. Before this release, the database bootstrap state was `OPEN` with zero administrator accounts and five positions remaining.
 - The production `/admin-login.html` page and its script/styles return HTTP 200. It presents NYNSA ID/password sign-in and verified email recovery. The restricted `/admin-setup.html` flow now confirms the chosen username/password and displays the generated ID once.
 - Production `/docs`, `/redoc`, and `/openapi.json` return 404 on Render. Vercel and Render responses include the configured CSP and security headers; API responses use `Cache-Control: no-store`.
-- The live Vercel portal and setup page return HTTP 200, and Render `/health` and `/api/v1/ready` return HTTP 200 with the database reachable. The setup page reports 2 of 5 positions assigned and the new 24-hour deadline.
+- The live Vercel portal and setup page return HTTP 200, and Render `/health` and `/api/v1/ready` return HTTP 200 with the database reachable. Before this release, the setup page reported zero of five positions assigned and the extended 24-hour deadline.
 - GitHub Actions run `52598684739` passed on the merged release: backend, frontend, and Docker-backed database/RLS jobs all succeeded, including 68 pgTAP assertions.
 - Render deployment `dep-dcq0rd5g1s2s73emprpg` is live from commit `4f5fad2`; `/api/v1/ready` reports the database reachable. Vercel production deployment `dpl_9FxCD4tP9Pmy7PYLAmpwDYPrkK6L` serves the new administrator sign-in page.
 - GitHub Actions workflow `52153341600` passed on commit `371cee1`: backend tests, frontend build/syntax checks, and Docker-backed local Supabase migration/RLS tests all succeeded.

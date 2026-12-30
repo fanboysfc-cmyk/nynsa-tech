@@ -17,6 +17,25 @@ const state = {
 };
 
 const $ = (selector) => document.querySelector(selector);
+
+async function syncAdministratorSetupLink() {
+  const link = $("#administrator-setup-link");
+  try {
+    const response = await fetch("/api/v1/admin/bootstrap/status");
+    if (!response.ok) {
+      console.error("Administrator setup status returned HTTP", response.status);
+      return;
+    }
+    const status = await response.json();
+    const complete = status.accounts_created >= 5
+      || status.available_positions?.length === 0;
+    link.hidden = complete;
+  } catch (error) {
+    console.error("Could not check administrator setup status.", error);
+  }
+}
+
+syncAdministratorSetupLink();
 const toast = $("#toast");
 const IDLE_TIMEOUT = 15 * 60 * 1000;
 let idleTimer;
@@ -196,6 +215,7 @@ async function showWorkspace(destination = "/business/overview") {
   document.querySelectorAll("[data-business-only]").forEach((button) => {
     button.hidden = isAdministrator;
   });
+  document.querySelector('[data-view="account"]').hidden = false;
   $("#admin-communications-nav").hidden = !(
     isAdministrator && state.position === "Head of Marketing & Communications"
   );
@@ -226,13 +246,17 @@ async function renderWorkspaceView(view) {
   };
   const content = $("#workspace-content");
   if (state.portal === "administrator") {
-    const adminView = view === "communications"
+    const adminView = view === "account"
+      ? "account"
+      : view === "communications"
       && state.position === "Head of Marketing & Communications"
       ? "communications"
       : "overview";
-    $("#workspace-title").textContent = adminView === "communications"
-      ? "Communications"
-      : `${state.position} dashboard`;
+    $("#workspace-title").textContent = adminView === "account"
+      ? "Account settings"
+      : adminView === "communications"
+        ? "Communications"
+        : `${state.position} dashboard`;
     content.innerHTML = '<section class="panel"><p>Loading administrator data…</p></section>';
     try {
       await renderAdminWorkspaceView(adminView);
@@ -368,6 +392,54 @@ const ADMIN_DASHBOARD_DETAILS = {
   },
 };
 
+const ADMIN_DASHBOARD_PREVIEWS = {
+  CEO: {
+    heading: "Executive snapshot",
+    metrics: [
+      ["Businesses in portfolio", "128"],
+      ["Active businesses", "116"],
+      ["Quarterly growth", "12.8%"],
+      ["Open strategic decisions", "7"],
+    ],
+  },
+  CTO: {
+    heading: "Technology operations",
+    metrics: [
+      ["Successful sign-ins · 24h", "4,820"],
+      ["Failed sign-ins · 24h", "67"],
+      ["MFA coverage", "98.6%"],
+      ["Open security alerts", "2"],
+    ],
+  },
+  COO: {
+    heading: "Operations snapshot",
+    metrics: [
+      ["Applications submitted", "38"],
+      ["Under review", "12"],
+      ["Approved this month", "21"],
+      ["Average review time", "1.8 days"],
+    ],
+  },
+  CFO: {
+    heading: "Finance snapshot",
+    metrics: [
+      ["Active subscriptions", "1,248"],
+      ["Successful invoices", "1,190"],
+      ["Pending invoices", "58"],
+      ["Sample monthly collections", "GHS 186,400"],
+    ],
+  },
+  "Head of Marketing & Communications": {
+    heading: "Communications snapshot",
+    metrics: [
+      ["Campaigns scheduled", "4"],
+      ["Announcement drafts", "7"],
+      ["Sample audience reach", "38,400"],
+      ["Sample engagement rate", "6.8%"],
+    ],
+  },
+};
+
 function formatAdminCount(value) {
   const count = Number(value);
   return Number.isFinite(count) && count >= 0
@@ -399,12 +471,17 @@ async function renderAdminWorkspaceView(view) {
   if (dashboard.position !== state.position) {
     throw new Error("The administrator position does not match this session.");
   }
+  if (view === "account") {
+    renderAdminAccount(dashboard);
+    return;
+  }
   if (view === "communications") {
     await renderAdminCommunications(dashboard);
     return;
   }
 
   const details = ADMIN_DASHBOARD_DETAILS[dashboard.position];
+  const preview = ADMIN_DASHBOARD_PREVIEWS[dashboard.position];
   if (!details) throw new Error("This administrator dashboard is not configured.");
   const share = Number(dashboard.revenue_share_bps);
   const revenueRows = (dashboard.revenue || []).map((item) => `
@@ -418,11 +495,15 @@ async function renderAdminWorkspaceView(view) {
   const metrics = details.metrics.map(([label, key]) => `
     <div><dt>${escapeHtml(label)}</dt><dd>${formatAdminCount(dashboard.metrics?.[key])}</dd></div>
   `).join("");
+  const previewMetrics = (preview?.metrics || []).map(([label, value]) => `
+    <div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>
+  `).join("");
 
   $("#workspace-content").innerHTML = `
     <section class="panel admin-intro">
       <h2>${escapeHtml(dashboard.display_name || dashboard.position)}</h2>
       <p>${escapeHtml(details.description)}</p>
+      <p class="admin-id-line">Your NYNSA ID: <strong>${escapeHtml(dashboard.nynsa_id || "Unavailable")}</strong></p>
       <dl class="admin-highlight">
         <div><dt>Your allocation</dt><dd>${Number.isFinite(share) ? (share / 100).toFixed(2) : "—"}%</dd></div>
         <div><dt>Unallocated company share</dt><dd>${formatAdminCount(dashboard.company_retained_bps / 100)}%</dd></div>
@@ -443,8 +524,142 @@ async function renderAdminWorkspaceView(view) {
       <h2>${escapeHtml(details.heading)}</h2>
       <dl class="admin-metrics">${metrics}</dl>
     </section>
+    <section class="panel admin-sample-panel">
+      <div class="admin-sample-heading">
+        <h2>${escapeHtml(preview?.heading || "Role dashboard preview")}</h2>
+        <span class="sample-data-badge">Sample data</span>
+      </div>
+      <p>Illustrative mockup only. These figures are not live company, security, or financial records.</p>
+      <dl class="admin-metrics">${previewMetrics}</dl>
+    </section>
   `;
 }
+
+function renderAdminAccount(dashboard) {
+  $("#workspace-content").innerHTML = `
+    <section class="panel admin-account-summary">
+      <p class="form-help">${escapeHtml(dashboard.position)} administrator</p>
+      <h2>${escapeHtml(dashboard.display_name || "Account")}</h2>
+      <dl>
+        <div><dt>NYNSA ID</dt><dd><strong>${escapeHtml(dashboard.nynsa_id || "Unavailable")}</strong></dd></div>
+        <div><dt>Recovery email</dt><dd>${escapeHtml(dashboard.email || "Unavailable")}</dd></div>
+      </dl>
+      <p class="form-help">Your NYNSA ID is permanent. Your username, display name, recovery email, and password can be updated below.</p>
+    </section>
+    <section class="panel">
+      <h2>Profile details</h2>
+      <form class="admin-account-form" id="admin-profile-form" method="post">
+        <label>Full name
+          <input name="display_name" autocomplete="name" required minlength="2" maxlength="120" value="${escapeHtml(dashboard.display_name || "")}">
+        </label>
+        <label>Username
+          <input name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z][A-Za-z0-9._-]{2,31}" value="${escapeHtml(dashboard.username || "")}">
+        </label>
+        <button class="submit-button" type="submit">Save profile details</button>
+      </form>
+    </section>
+    <section class="panel">
+      <h2>Recovery email</h2>
+      <p>Changing this address requires verification. Your current recovery email stays active until Supabase confirms the new one.</p>
+      <form class="admin-account-form" id="admin-recovery-email-form" method="post">
+        <label>New recovery email
+          <input name="email" type="email" autocomplete="email" required maxlength="254">
+        </label>
+        <button class="submit-button" type="submit">Request email change</button>
+      </form>
+    </section>
+    <section class="panel">
+      <h2>Change password</h2>
+      <p>Use at least 8 characters. Your new password will be used for future NYNSA ID sign-ins.</p>
+      <form class="admin-account-form" id="admin-password-form" method="post">
+        <label>New password
+          <span class="password-field">
+            <input id="admin-account-new-password" name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="128">
+            <button class="password-toggle" type="button" data-password-input="admin-account-new-password" aria-label="Show new password">Show</button>
+          </span>
+        </label>
+        <label>Confirm new password
+          <span class="password-field">
+            <input id="admin-account-confirm-password" name="confirm_password" type="password" autocomplete="new-password" required minlength="8" maxlength="128">
+            <button class="password-toggle" type="button" data-password-input="admin-account-confirm-password" aria-label="Show password confirmation">Show</button>
+          </span>
+        </label>
+        <button class="submit-button" type="submit">Change password</button>
+      </form>
+    </section>
+  `;
+}
+
+$("#workspace-content").addEventListener("submit", async (event) => {
+  const form = event.target.closest(
+    "#admin-profile-form, #admin-recovery-email-form, #admin-password-form",
+  );
+  if (!form) return;
+  event.preventDefault();
+  const submit = form.querySelector('[type="submit"]');
+  const values = Object.fromEntries(new FormData(form));
+  submit.disabled = true;
+
+  try {
+    if (form.id === "admin-profile-form") {
+      submit.textContent = "Saving profile…";
+      await api("/api/v1/admin/profile", {
+        method: "PATCH",
+        body: JSON.stringify({
+          display_name: values.display_name,
+          username: values.username,
+        }),
+      });
+      showToast("Profile details updated.");
+      await renderWorkspaceView("account");
+      return;
+    }
+
+    if (form.id === "admin-recovery-email-form") {
+      submit.textContent = "Requesting verification…";
+      await api("/api/v1/admin/recovery-email", {
+        method: "POST",
+        body: JSON.stringify({email: values.email}),
+      });
+      form.reset();
+      showToast("Supabase accepted the change request. Confirm the new address using its verification instructions.");
+      return;
+    }
+
+    if (values.password !== values.confirm_password) {
+      throw new Error("The new passwords do not match.");
+    }
+    submit.textContent = "Changing password…";
+    await api("/api/v1/auth/reset-password", {
+      method: "POST",
+      body: JSON.stringify({password: values.password}),
+    });
+    form.reset();
+    showToast("Password changed. Use the new password for your next sign-in.");
+  } catch (error) {
+    showToast(error.message, true);
+  } finally {
+    if (submit.isConnected) {
+      submit.disabled = false;
+      submit.textContent = form.id === "admin-profile-form"
+        ? "Save profile details"
+        : form.id === "admin-recovery-email-form"
+          ? "Request email change"
+          : "Change password";
+    }
+  }
+});
+
+$("#workspace-content").addEventListener("click", (event) => {
+  const button = event.target.closest(".password-toggle[data-password-input]");
+  if (!button) return;
+  const input = document.getElementById(button.dataset.passwordInput);
+  if (!input) return;
+  const show = input.type === "password";
+  input.type = show ? "text" : "password";
+  button.textContent = show ? "Hide" : "Show";
+  button.setAttribute("aria-label", show ? "Hide password" : "Show password");
+});
 
 async function renderAdminCommunications(dashboard) {
   if (dashboard.position !== "Head of Marketing & Communications") {
@@ -466,6 +681,7 @@ async function renderAdminCommunications(dashboard) {
     <section class="panel admin-intro">
       <h2>Communications planning</h2>
       <p>Save private announcement drafts. Drafts are not published or sent to businesses.</p>
+      <p class="admin-id-line">Your NYNSA ID: <strong>${escapeHtml(dashboard.nynsa_id || "Unavailable")}</strong></p>
     </section>
     <section class="panel">
       <h2>New draft</h2>

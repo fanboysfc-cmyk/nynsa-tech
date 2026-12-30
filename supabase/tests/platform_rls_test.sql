@@ -170,6 +170,11 @@ select ok(
   and not has_function_privilege('authenticated','nynsa.platform_admin_nynsa_id_for_user(uuid)','EXECUTE'),
   'only the server role can resolve administrator identity data'
 );
+select ok(
+  has_function_privilege('authenticated','nynsa.update_platform_admin_profile(text,text)','EXECUTE')
+  and not has_function_privilege('anon','nynsa.update_platform_admin_profile(text,text)','EXECUTE'),
+  'only authenticated users can invoke the protected profile update function'
+);
 select ok(has_schema_privilege('service_role','nynsa','USAGE'),'server role can invoke the platform API schema');
 select ok(
   has_table_privilege('service_role','nynsa.products','SELECT'),
@@ -352,6 +357,29 @@ select is(
   nynsa.platform_admin_dashboard_summary()->>'position',
   'CTO',
   'CTO dashboard is bound to the authenticated administrator position'
+);
+select is(
+  nynsa.platform_admin_dashboard_summary()->>'nynsa_id',
+  (select nynsa_id from nynsa.platform_admins
+   where user_id='10000000-0000-0000-0000-000000000006'),
+  'CTO dashboard returns only the authenticated administrator NYNSA ID'
+);
+select is(
+  nynsa.update_platform_admin_profile('  Chief   Technology Officer  ','CTO.Test')->>'ok',
+  'true',
+  'CTO can update their own profile through the protected function'
+);
+select is(
+  (select username from nynsa.profiles
+   where id='10000000-0000-0000-0000-000000000006'),
+  'cto.test',
+  'profile update normalizes the username and changes only the caller profile'
+);
+select is(
+  (select display_name from nynsa.profiles
+   where id='10000000-0000-0000-0000-000000000006'),
+  'Chief Technology Officer',
+  'profile update normalizes whitespace in the display name'
 );
 select is(
   (nynsa.platform_admin_dashboard_summary()->'metrics'->>'sign_in_failures_24h')::int >= 0,

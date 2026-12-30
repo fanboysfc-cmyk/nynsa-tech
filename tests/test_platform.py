@@ -1519,6 +1519,7 @@ def test_admin_dashboard_uses_the_user_scoped_database_repository(monkeypatch):
         async def get_platform_admin_dashboard(self):
             return {
                 "position": "CTO",
+                "nynsa_id": "NYN-2345-ABCD",
                 "revenue_share_bps": 2375,
                 "revenue": [],
                 "metrics": {"sign_in_failures_24h": 0},
@@ -1536,4 +1537,119 @@ def test_admin_dashboard_uses_the_user_scoped_database_repository(monkeypatch):
 
     assert response.status_code == 200
     assert response.json()["position"] == "CTO"
+    assert response.json()["nynsa_id"] == "NYN-2345-ABCD"
     assert response.json()["revenue"] == []
+
+
+def test_admin_profile_update_normalizes_values_and_audits_success(monkeypatch):
+    user = client.post("/api/v1/users/register", json={
+        "email": "profile-admin@example.com",
+        "display_name": "Profile Admin",
+    }).json()
+    _configure_admin_bootstrap(monkeypatch)
+    monkeypatch.setattr(settings, "app_env", "development")
+    updates = []
+    events = []
+
+    class FakeRepository:
+        async def update_platform_admin_profile(self, payload):
+            updates.append(payload)
+            return {"ok": True, **payload}
+
+    async def record_event(*args, **kwargs):
+        events.append((args, kwargs))
+
+    monkeypatch.setattr(
+        platform_app,
+        "platform_repository",
+        lambda authorization: FakeRepository(),
+    )
+    monkeypatch.setattr(platform_app, "record_auth_event", record_event)
+
+    response = client.patch(
+        "/api/v1/admin/profile",
+        headers={"X-User-ID": user["id"]},
+        json={"display_name": "  Chief   Technology Officer ", "username": "Chief.Tech"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "display_name": "Chief Technology Officer",
+        "username": "chief.tech",
+    }
+    assert updates == [{
+        "display_name": "Chief Technology Officer",
+        "username": "chief.tech",
+    }]
+    assert events[0][0][4] == "authentication.admin_profile_updated"
+
+
+def test_admin_recovery_email_update_requires_mfa_and_requests_supabase_confirmation(monkeypatch):
+    user_id = "20000000-0000-0000-0000-000000000020"
+    _configure_admin_bootstrap(monkeypatch)
+    monkeypatch.setattr(settings, "app_env", "development")
+    updates = []
+    events = []
+
+    class FakeRepository:
+        async def get_profile(self):
+            return {"disabled": False, "must_change_password": False}
+
+        async def get_platform_admin(self, subject):
+            assert subject == user_id
+            return {"is_active": True}
+
+    async def verify_token(token, client_ip):
+        assert token == "test-access-token"
+        return {"sub": user_id, "aal": "aal2"}
+
+    async def update_email(token, email, client_ip):
+        updates.append((token, email, client_ip))
+
+    async def record_event(*args, **kwargs):
+        events.append((args, kwargs))
+
+    monkeypatch.setattr(
+        platform_app,
+        "platform_repository",
+        lambda authorization: FakeRepository(),
+    )
+    monkeypatch.setattr(platform_app.supabase_auth, "verify_access_token", verify_token)
+    monkeypatch.setattr(platform_app.supabase_auth, "update_email", update_email)
+    monkeypatch.setattr(platform_app, "record_auth_event", record_event)
+    platform_app.app.dependency_overrides[platform_app.identity_from_header] = lambda: user_id
+    try:
+        response = client.post(
+            "/api/v1/admin/recovery-email",
+            headers={"Authorization": "Bearer test-access-token"},
+            json={"email": "  New.Recovery@Example.com "},
+        )
+    finally:
+        platform_app.app.dependency_overrides.pop(platform_app.identity_from_header, None)
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "verification_required"
+    assert updates == [("test-access-token", "new.recovery@example.com", "203.0.113.8")]
+    assert events[0][0][4] == "authentication.admin_recovery_email_change_requested"
+
+
+def test_admin_account_settings_contract_and_five_position_setup_gate():
+    javascript = Path("frontend/app.js").read_text(encoding="utf-8")
+    admin_login = Path("frontend/admin-login.js").read_text(encoding="utf-8")
+    admin_setup = Path("frontend/admin-setup.js").read_text(encoding="utf-8")
+    stylesheet = Path("frontend/styles.css").read_text(encoding="utf-8")
+
+    assert "Your NYNSA ID:" in javascript
+    assert "Illustrative mockup only." in javascript
+    for position in ("CEO:", "CTO:", "COO:", "CFO:", '"Head of Marketing & Communications":'):
+        assert position in javascript
+    assert 'id="admin-profile-form"' in javascript
+    assert 'id="admin-recovery-email-form"' in javascript
+    assert 'id="admin-password-form"' in javascript
+    assert '"/api/v1/admin/profile"' in javascript
+    assert '"/api/v1/admin/recovery-email"' in javascript
+    assert '"/api/v1/auth/reset-password"' in javascript
+    assert "status.available_positions?.length === 0" in admin_login
+    assert 'window.location.replace("/admin-login.html?setup=complete")' in admin_setup
+    assert ".admin-sample-panel" in stylesheet
+    assert ".admin-account-form" in stylesheet
