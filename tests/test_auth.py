@@ -28,11 +28,21 @@ def test_totp_enrollment_replaces_unverified_factors_and_returns_setup_material(
             return None
 
         async def get(self, url, *, headers):
-            assert url == "https://database.example/auth/v1/factors"
+            assert url == "https://database.example/auth/v1/user"
             assert headers["Authorization"] == "Bearer setup-token"
             return FakeResponse(200, {
-                "totp": [
-                    {"id": "unverified-factor", "status": "unverified"},
+                "id": "user-id",
+                "factors": [
+                    {
+                        "id": "unverified-factor",
+                        "factor_type": "totp",
+                        "status": "unverified",
+                    },
+                    {
+                        "id": "unverified-webauthn-factor",
+                        "factor_type": "webauthn",
+                        "status": "unverified",
+                    },
                 ],
             })
 
@@ -82,7 +92,14 @@ def test_totp_enrollment_refuses_to_replace_a_verified_factor(monkeypatch):
             return None
 
         async def get(self, url, *, headers):
-            return FakeResponse(200, {"totp": [{"id": "verified-factor", "status": "verified"}]})
+            return FakeResponse(200, {
+                "id": "user-id",
+                "factors": [{
+                    "id": "verified-factor",
+                    "factor_type": "totp",
+                    "status": "verified",
+                }],
+            })
 
         async def delete(self, url, *, headers):
             calls.append("delete")
@@ -110,13 +127,31 @@ def test_totp_factor_listing_rejects_an_unexpected_auth_response(monkeypatch):
             return None
 
         async def get(self, url, *, headers):
-            return FakeResponse(200, {})
+            return FakeResponse(200, {"factors": "invalid"})
 
     monkeypatch.setattr("backend.auth.httpx.AsyncClient", lambda **kwargs: FakeClient())
     auth = SupabaseAuthAdapter("https://database.example", secret_key="server-secret")
 
     with pytest.raises(AuthenticationError, match="response is invalid"):
         asyncio.run(auth.list_mfa_factor_records("setup-token", "198.51.100.5"))
+
+
+def test_totp_factor_listing_accepts_user_without_factor_field(monkeypatch):
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def get(self, url, *, headers):
+            assert url == "https://database.example/auth/v1/user"
+            return FakeResponse(200, {"id": "user-id"})
+
+    monkeypatch.setattr("backend.auth.httpx.AsyncClient", lambda **kwargs: FakeClient())
+    auth = SupabaseAuthAdapter("https://database.example", secret_key="server-secret")
+
+    assert asyncio.run(auth.list_mfa_factors("setup-token", "198.51.100.5")) == []
 
 
 def test_totp_verification_requires_a_complete_auth_session(monkeypatch):
