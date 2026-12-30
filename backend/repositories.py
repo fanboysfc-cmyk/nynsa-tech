@@ -4,7 +4,9 @@ import httpx
 
 
 class RepositoryError(RuntimeError):
-    pass
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class RecordNotFound(RepositoryError):
@@ -26,11 +28,14 @@ class SupabaseRepository(ABC):
 
     def handle(self, response: httpx.Response) -> Any:
         if response.status_code in (401, 403):
-            raise RepositoryError("Access denied")
+            raise RepositoryError("Access denied", response.status_code)
         if response.status_code == 404:
-            raise RecordNotFound("Record not found")
+            raise RecordNotFound("Record not found", response.status_code)
         if response.status_code >= 400:
-            raise RepositoryError("Persistent database request failed")
+            raise RepositoryError(
+                "Persistent database request failed",
+                response.status_code,
+            )
         if response.status_code == 204:
             return None
         return response.json()
