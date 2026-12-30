@@ -31,10 +31,16 @@ The administrator NYNSA ID release (GitHub PR #2, commit `4f5fad2`) is
 deployed to both services. Migration
 `20261229191500_admin_nynsa_id_authentication.sql` is applied to Supabase.
 
-The password-only administrator authentication changes described in this
-working-tree update are not deployed. The live services continue to use the
-previously deployed administrator authentication flow until the changes are
-reviewed, validated, and deployed separately.
+The password-only administrator authentication release (GitHub commit
+`83650ff`, including the initial implementation in `c1423c5`) is deployed.
+Migration `20261230100000_admin_password_login_without_mfa.sql` is applied to
+the linked Supabase project. GitHub Actions run `52815923248` passed the
+backend, frontend, and migration/RLS jobs. Render deployment
+`dep-dcql3dqvcj2c73a0i550` is live, and Vercel production deployment
+`dpl_6GkhTPZp7DWtof3geizi2yUKu7zP` is ready. Post-deployment checks confirmed
+the administrator login and setup pages return HTTP 200, the administrator
+login page no longer contains the MFA field, readiness reports the database
+reachable, and an unauthenticated dashboard request returns HTTP 401.
 
 ## Incomplete product workflows
 
