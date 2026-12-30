@@ -351,28 +351,31 @@ class SupabaseAuthAdapter(AuthProvider):
     ) -> list[dict[str, Any]]:
         async with httpx.AsyncClient(timeout=10) as client:
             response = await client.get(
-                f"{self.issuer}/factors",
+                f"{self.issuer}/user",
                 headers=self._headers(access_token, client_ip),
             )
         if response.status_code != 200:
             logger.warning(
-                "Supabase Auth rejected MFA factor listing (status=%s)",
+                "Supabase Auth rejected MFA user lookup (status=%s)",
                 response.status_code,
             )
-            raise AuthenticationError("Authenticator setup is unavailable.")
+            raise AuthenticationError("Authenticator verification is unavailable.")
         try:
             payload = response.json()
         except ValueError as exc:
-            logger.warning("Supabase Auth returned invalid MFA factor listing JSON")
-            raise AuthenticationError("Authenticator setup response is invalid.") from exc
-        factors = payload.get("totp") if isinstance(payload, dict) else None
+            logger.warning("Supabase Auth returned invalid MFA user JSON")
+            raise AuthenticationError("Authenticator verification response is invalid.") from exc
+        factors = payload.get("factors", []) if isinstance(payload, dict) else None
         if not isinstance(factors, list) or any(
-            not isinstance(factor, dict) or not factor.get("id") or not factor.get("status")
+            not isinstance(factor, dict)
+            or not factor.get("id")
+            or not factor.get("status")
+            or not factor.get("factor_type")
             for factor in factors
         ):
-            logger.warning("Supabase Auth returned invalid MFA factor listing data")
-            raise AuthenticationError("Authenticator setup response is invalid.")
-        return factors
+            logger.warning("Supabase Auth returned invalid MFA user data")
+            raise AuthenticationError("Authenticator verification response is invalid.")
+        return [factor for factor in factors if factor.get("factor_type") == "totp"]
 
     async def list_mfa_factors(
         self,
