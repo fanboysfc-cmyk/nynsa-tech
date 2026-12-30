@@ -575,6 +575,7 @@ select is(
   'true',
   'administrator setup completes with a permanent password profile'
 );
+reset role;
 select is(
   (select must_change_password
    from nynsa.profiles
@@ -587,6 +588,7 @@ set closed_at=null,
     started_at=transaction_timestamp() - interval '25 hours',
     expires_at=transaction_timestamp() - interval '1 hour'
 where singleton;
+set local role service_role;
 select is(
   nynsa.platform_admin_bootstrap_status()->>'state',
   'LOCKED',
