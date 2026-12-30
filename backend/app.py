@@ -561,9 +561,11 @@ async def complete_mfa_if_required(
     code: str | None,
     client_ip: str,
     required: bool,
+    claims: dict | None = None,
 ) -> dict | None:
     token = session.get("access_token", "")
-    claims = await supabase_auth.verify_access_token(token, client_ip)
+    if claims is None:
+        claims = await supabase_auth.verify_access_token(token, client_ip)
     if not required or claims.get("aal") == "aal2":
         return session
 
@@ -2219,6 +2221,7 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
             payload.mfa_code,
             client_ip,
             required=True,
+            claims=claims,
         )
         if verified_session is None:
             await record_auth_event(
@@ -2285,6 +2288,12 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
             "position": admin["position"],
         }
     except AuthenticationError as exc:
+        logger.warning(
+            "Administrator login authentication check failed "
+            "(phase=%s, error_type=%s)",
+            verification_phase,
+            type(exc).__name__,
+        )
         await sign_out_unreleased_session(locals().get("session", {}), client_ip)
         await reject_login(request, nynsa_id, client_ip, "authentication.admin_sign_in_failed")
     except (RepositoryError, httpx.HTTPError) as exc:
@@ -2412,6 +2421,7 @@ async def business_login(payload: BusinessLoginRequest, request: Request):
             payload.mfa_code,
             client_ip,
             required=payload.position in ("owner", "manager"),
+            claims=claims,
         )
         if verified_session is None:
             await record_auth_event(

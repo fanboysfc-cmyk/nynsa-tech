@@ -355,16 +355,22 @@ class SupabaseAuthAdapter(AuthProvider):
                 headers=self._headers(access_token, client_ip),
             )
         if response.status_code != 200:
+            logger.warning(
+                "Supabase Auth rejected MFA factor listing (status=%s)",
+                response.status_code,
+            )
             raise AuthenticationError("Authenticator setup is unavailable.")
         try:
             payload = response.json()
         except ValueError as exc:
+            logger.warning("Supabase Auth returned invalid MFA factor listing JSON")
             raise AuthenticationError("Authenticator setup response is invalid.") from exc
         factors = payload.get("totp") if isinstance(payload, dict) else None
         if not isinstance(factors, list) or any(
             not isinstance(factor, dict) or not factor.get("id") or not factor.get("status")
             for factor in factors
         ):
+            logger.warning("Supabase Auth returned invalid MFA factor listing data")
             raise AuthenticationError("Authenticator setup response is invalid.")
         return factors
 
