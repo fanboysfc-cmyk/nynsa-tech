@@ -125,7 +125,6 @@ class MfaEnrollmentVerificationRequest(BaseModel):
 class AdminLoginRequest(BaseModel):
     nynsa_id: str = Field(min_length=13, max_length=13)
     password: str = Field(min_length=8, max_length=128)
-    mfa_code: str | None = Field(default=None, pattern=r"^[0-9]{6}$")
 
     @model_validator(mode="after")
     def normalize_nynsa_id(self):
@@ -1610,7 +1609,6 @@ async def auth_refresh(payload: RefreshRequest, request: Request):
                 not admin
                 or not admin.get("is_active")
                 or normalized_label(admin.get("position", "")) != normalized_label(payload.position)
-                or claims.get("aal") != "aal2"
             ):
                 raise AuthenticationError("Please sign in again.")
         else:
@@ -1656,7 +1654,7 @@ async def auth_refresh(payload: RefreshRequest, request: Request):
         "business_id": payload.business_id,
         "branch_id": payload.branch_id if subscription_active else None,
         "destination": (
-            "/admin/overview"
+            admin.get("destination") or "/admin/overview"
             if payload.portal == "administrator"
             else (
                 "/business/billing"
@@ -1686,15 +1684,24 @@ async def auth_reset_password(
     token = authorization.removeprefix("Bearer ").strip()
     try:
         claims = await supabase_auth.verify_access_token(token, client_ip)
-        profile = await platform_repository(authorization).get_profile()
+        repository = platform_repository(authorization)
+        profile = await repository.get_profile()
         if str(claims.get("sub")) != user_id:
             raise PlatformError(401, "UNAUTHENTICATED", "Please sign in again.")
+        if profile.get("disabled"):
+            raise PlatformError(
+                403,
+                "ACCOUNT_SUSPENDED",
+                "Your access is suspended. Contact your manager.",
+            )
         if (
             claims.get("aal") != "aal2"
             and not profile.get("must_change_password")
             and not email_otp_verified(claims)
         ):
-            raise PlatformError(403, "MFA_REQUIRED", "Verify with your authenticator first.")
+            admin = await repository.get_platform_admin(user_id)
+            if not admin or not admin.get("is_active"):
+                raise PlatformError(403, "MFA_REQUIRED", "Verify with your authenticator first.")
         await supabase_auth.update_password(token, payload.password, client_ip)
         await system_repository().complete_password_change(user_id)
     except PlatformError:
@@ -1934,8 +1941,6 @@ async def admin_bootstrap(payload: AdminBootstrapRequest, request: Request):
         "nynsa_id": result["nynsa_id"],
         "position": payload.position,
         "revenue_share_bps": result["revenue_share_bps"],
-        "must_change_password": True,
-        "mfa_required": True,
     }
 
 
@@ -2032,8 +2037,6 @@ async def request_admin_recovery_email_change(
         claims = await supabase_auth.verify_access_token(token, client_ip)
         if str(claims.get("sub")) != user_id:
             raise PlatformError(401, "UNAUTHENTICATED", "Please sign in again.")
-        if claims.get("aal") != "aal2":
-            raise PlatformError(403, "MFA_REQUIRED", "Verify with your authenticator first.")
 
         repository = platform_repository(authorization)
         profile = await active_account_profile(repository)
@@ -2205,88 +2208,11 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
         profile = await active_account_profile(repository)
         verification_phase = "read_admin"
         admin = await repository.get_platform_admin(subject)
-        if (
-            not profile
-            or not admin
-            or not admin.get("is_active")
-        ):
+        if not profile or not admin or not admin.get("is_active"):
             await sign_out_unreleased_session(session, client_ip)
             return await reject_login(
                 request, nynsa_id, client_ip, "authentication.admin_sign_in_failed", actor_id=subject
             )
-
-        verification_phase = "verify_mfa"
-        verified_session = await complete_mfa_if_required(
-            session,
-            payload.mfa_code,
-            client_ip,
-            required=True,
-            claims=claims,
-        )
-        if verified_session is None:
-            await record_auth_event(
-                request,
-                nynsa_id,
-                client_ip,
-                "REFUSED",
-                "authentication.admin_mfa_required",
-                actor_id=subject,
-            )
-            return {"mfa_required": True}
-
-        verified_repository = platform_repository(
-            f"Bearer {verified_session['access_token']}"
-        )
-        verification_phase = "record_mfa_session_activity"
-        verified_claims = await supabase_auth.verify_access_token(
-            verified_session["access_token"],
-            client_ip,
-        )
-        if not await verified_repository.is_active_session(
-            str(verified_claims["session_id"]),
-            subject,
-        ):
-            await sign_out_unreleased_session(verified_session, client_ip)
-            return await reject_login(
-                request,
-                nynsa_id,
-                client_ip,
-                "authentication.admin_sign_in_failed",
-                actor_id=subject,
-            )
-        verification_phase = "recheck_profile_after_mfa"
-        verified_profile = await active_account_profile(verified_repository)
-        verification_phase = "recheck_admin_after_mfa"
-        verified_admin = await verified_repository.get_platform_admin(subject)
-        if (
-            not verified_profile
-            or not verified_admin
-            or not verified_admin.get("is_active")
-        ):
-            await sign_out_unreleased_session(verified_session, client_ip)
-            return await reject_login(
-                request, nynsa_id, client_ip, "authentication.admin_sign_in_failed", actor_id=subject
-            )
-    except MfaEnrollmentRequired as exc:
-        try:
-            await record_auth_event(
-                request,
-                nynsa_id,
-                client_ip,
-                "REFUSED",
-                "authentication.admin_mfa_enrollment_required",
-                actor_id=subject,
-                metadata={"position": admin["position"]},
-            )
-        except PlatformError:
-            await sign_out_unreleased_session(exc.session, client_ip)
-            raise
-        return {
-            "mfa_enrollment_required": True,
-            "setup_token": exc.session["access_token"],
-            "portal": "administrator",
-            "position": admin["position"],
-        }
     except AuthenticationError as exc:
         logger.warning(
             "Administrator login authentication check failed "
@@ -2320,18 +2246,18 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
             "SUCCESS",
             "authentication.admin_sign_in",
             actor_id=subject,
-            metadata={"position": verified_admin["position"], "mfa": True},
+            metadata={"position": admin["position"]},
         )
     except PlatformError:
-        await sign_out_unreleased_session(verified_session, client_ip)
+        await sign_out_unreleased_session(session, client_ip)
         raise
     return {
-        "access_token": verified_session["access_token"],
-        "refresh_token": verified_session.get("refresh_token"),
-        "destination": verified_admin.get("destination") or "/admin/overview",
-        "position": verified_admin["position"],
+        "access_token": session["access_token"],
+        "refresh_token": session.get("refresh_token"),
+        "destination": admin.get("destination") or "/admin/overview",
+        "position": admin["position"],
         "portal": "administrator",
-        "must_change_password": bool(verified_profile.get("must_change_password")),
+        "must_change_password": bool(profile.get("must_change_password")),
     }
 
 

@@ -312,6 +312,21 @@ select lives_ok(
     )$$,
   'owner can invite branch staff'
 );
+select set_config(
+    'request.jwt.claims',
+    '{"sub":"10000000-0000-0000-0000-000000000001","role":"authenticated","aal":"aal1"}',
+    true
+);
+select is(
+    nynsa.can_manage_billing('20000000-0000-0000-0000-000000000001'),
+    false,
+    'business owner billing remains gated on MFA'
+);
+select set_config(
+    'request.jwt.claims',
+    '{"sub":"10000000-0000-0000-0000-000000000001","role":"authenticated","aal":"aal2"}',
+    true
+);
 
 select set_config(
   'request.jwt.claims',
@@ -361,7 +376,7 @@ select is(
 
 select set_config(
   'request.jwt.claims',
-  '{"sub":"10000000-0000-0000-0000-000000000006","role":"authenticated","aal":"aal2"}',
+  '{"sub":"10000000-0000-0000-0000-000000000006","role":"authenticated","aal":"aal1"}',
   true
 );
 select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000006',true);
@@ -438,7 +453,7 @@ select throws_ok(
 
 select set_config(
   'request.jwt.claims',
-  '{"sub":"10000000-0000-0000-0000-000000000008","role":"authenticated","aal":"aal2"}',
+  '{"sub":"10000000-0000-0000-0000-000000000008","role":"authenticated","aal":"aal1"}',
   true
 );
 select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000008',true);
@@ -465,7 +480,7 @@ select is(
 
 select set_config(
   'request.jwt.claims',
-  '{"sub":"10000000-0000-0000-0000-000000000007","role":"authenticated","aal":"aal2"}',
+  '{"sub":"10000000-0000-0000-0000-000000000007","role":"authenticated","aal":"aal1"}',
   true
 );
 select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000007',true);
@@ -489,7 +504,7 @@ select is(
 
 select set_config(
   'request.jwt.claims',
-  '{"sub":"10000000-0000-0000-0000-000000000009","role":"authenticated","aal":"aal2"}',
+  '{"sub":"10000000-0000-0000-0000-000000000009","role":"authenticated","aal":"aal1"}',
   true
 );
 select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000009',true);
@@ -503,10 +518,14 @@ select is(
   2,
   'CEO dashboard exposes aggregate business health'
 );
+select ok(
+  nynsa.is_platform_admin() and nynsa.is_platform_ceo(),
+  'CEO-only platform checks accept the authenticated password session'
+);
 
 select set_config(
   'request.jwt.claims',
-  '{"sub":"10000000-0000-0000-0000-000000000010","role":"authenticated","aal":"aal2"}',
+  '{"sub":"10000000-0000-0000-0000-000000000010","role":"authenticated","aal":"aal1"}',
   true
 );
 select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000010',true);
@@ -529,12 +548,45 @@ where user_id in (
 );
 update nynsa.platform_admin_bootstrap
 set closed_at=null,
-    started_at=transaction_timestamp() - interval '25 hours',
-    expires_at=transaction_timestamp() - interval '1 hour'
+    started_at=transaction_timestamp(),
+    expires_at=transaction_timestamp() + interval '24 hours'
 where singleton;
+update auth.users
+set email_confirmed_at=transaction_timestamp()
+where id='10000000-0000-0000-0000-000000000009';
+update nynsa.profiles
+set must_change_password=true
+where id='10000000-0000-0000-0000-000000000009';
 set local role service_role;
 select set_config('request.jwt.claims','{"role":"service_role"}',true);
 select set_config('request.jwt.claim.role','service_role',true);
+select is(
+  nynsa.register_platform_admin_with_username(
+    '10000000-0000-0000-0000-000000000009',
+    'ceo-admin@example.com',
+    'Chief Executive Officer',
+    'ceo-recreated',
+    'CEO',
+    '203.0.113.1'::inet,
+    'test',
+    'account-hash',
+    'ip-hash'
+  )->>'ok',
+  'true',
+  'administrator setup completes with a permanent password profile'
+);
+select is(
+  (select must_change_password
+   from nynsa.profiles
+   where id='10000000-0000-0000-0000-000000000009'),
+  false,
+  'administrator setup does not force a password change'
+);
+update nynsa.platform_admin_bootstrap
+set closed_at=null,
+    started_at=transaction_timestamp() - interval '25 hours',
+    expires_at=transaction_timestamp() - interval '1 hour'
+where singleton;
 select is(
   nynsa.platform_admin_bootstrap_status()->>'state',
   'LOCKED',

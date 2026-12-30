@@ -2,23 +2,22 @@
 
 ## Implemented in the repository
 
-- Business username/password sign-in remains separate from the platform administrator portal. The administrator portal uses a database-generated NYNSA ID plus password and MFA; a service-only database function resolves the ID to its private Supabase Auth email, and position/active status remain database-derived.
+- Business username/password sign-in remains separate from the platform administrator portal. Administrators sign in with a database-generated NYNSA ID and password, without mandatory MFA enrollment or authenticator verification. A service-only database function resolves the ID to its private Supabase Auth email; active status, position, and dashboard destination remain database-derived.
 - Username recovery verifies the registered email through Supabase OTP or magic-link delivery, reveals the username only after server-side token verification, and ends the temporary Auth session. Administrator NYNSA ID recovery requires a verified email-OTP claim and active administrator record, reveals only the ID, and revokes the temporary Auth session. Password recovery remains a separate verified email-link flow.
 - Restricted administrator bootstrap collects a chosen username, recovery email, and confirmed password, and displays the generated NYNSA ID once. Business invitation acceptance assigns an invitation username only if the Auth profile does not already have a global username; existing accounts receive deterministic non-email-derived recovery handles.
 - Business context and role are selected or derived from the authenticated account's active database memberships; users cannot grant themselves access by typing a company, branch, or role.
-- JWT verification, business/branch membership checks, MFA enforcement for owners, managers and administrators, session refresh/logout, password recovery, and forced password-change handling.
-- First-time TOTP setup has a restricted API flow and accessible enrollment screen deployed in commit `371cee1`; the setup token does not establish a workspace session, which is only issued after verified MFA and context refresh.
+- JWT verification, business/branch membership checks, MFA enforcement for business owners and managers, session refresh/logout, password recovery, and forced password-change handling for accounts that use temporary passwords.
 - A five-seat NYNSA administrator bootstrap and role-specific dashboard implementation is now in the repository. The database enforces one CEO, CTO, COO, CFO, and Head of Marketing and Communications seat, and permanently rejects registration after its 24-hour deadline.
 - Administrator bootstrap credentials are collected only on a separate, clearly labeled first-time setup page. The main sign-in document does not contain the bootstrap form or setup-code field; the setup page explicitly says it is invite-only.
 - FastAPI documentation and OpenAPI routes are disabled when `APP_ENV=production`. Vercel and Render apply a restrictive same-origin Content Security Policy and security headers; API responses are marked `no-store`.
-- Administrator dashboards use an authenticated, MFA-checked database summary function. Administrator records and Marketing announcement drafts are self-scoped under RLS; dashboards expose only their position's aggregate metrics and their own revenue allocation.
-- Each administrator dashboard shows that account's NYNSA ID and includes a prominently labeled, illustrative sample-data panel. Account settings support protected name/username changes, Supabase-confirmed recovery-email updates, and password changes; profile edits are enforced by an authenticated MFA-checked database function.
+- Administrator dashboards use authenticated database summary functions with active-session, account, and position checks; administrator MFA is not required. Administrator records and Marketing announcement drafts are self-scoped under RLS; dashboards expose only their position's aggregate metrics and their own revenue allocation.
+- Each administrator dashboard shows that account's NYNSA ID and includes a prominently labeled, illustrative sample-data panel. Account settings support protected name/username changes, Supabase-confirmed recovery-email updates, and password changes; profile edits are enforced by an authenticated role-checked database function.
 - Administrator setup links are removed when all five positions are assigned, and the setup page redirects to administrator sign-in without disabling sign-in itself.
 - Revenue allocations use successful subscription invoices only, remain grouped by currency, and show the stated 2% unallocated remainder. Figures are indicative allocations, not payouts or legal equity.
 - Marketing and Communications can save private announcement drafts; drafts are not sent or published.
 - Per-request session/profile checks and user-token PostgREST repositories so database reads remain subject to RLS.
 - Additive PostgreSQL migrations for 10-digit business UIDs, Head Office branches, branch assignments, role checks, session activity, sign-in throttling, and audit events, applied to the new NYNSA Supabase project.
-- A 60-assertion pgTAP suite for business and branch visibility, membership visibility, and selected table grants, executed against the linked project through Supabase's SQL query API.
+- A pgTAP suite for business and branch visibility, membership visibility, selected table grants, and administrator role gates.
 - Responsive sign-in/workspace UI with business and branch switching, owner billing read view, and shared-computer idle sign-out.
 - GitHub Actions jobs for Python tests, frontend build/syntax checks, and local Supabase migration/RLS tests.
 
@@ -31,6 +30,11 @@ deployed to both services, and migration
 The administrator NYNSA ID release (GitHub PR #2, commit `4f5fad2`) is
 deployed to both services. Migration
 `20261229191500_admin_nynsa_id_authentication.sql` is applied to Supabase.
+
+The password-only administrator authentication changes described in this
+working-tree update are not deployed. The live services continue to use the
+previously deployed administrator authentication flow until the changes are
+reviewed, validated, and deployed separately.
 
 ## Incomplete product workflows
 

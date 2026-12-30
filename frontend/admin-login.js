@@ -57,7 +57,6 @@ function clearExistingSession() {
     "nynsa-position",
     "nynsa-destination",
     "nynsa-must-change-password",
-    "nynsa-admin-mfa-enrollment",
   ]) {
     sessionStorage.removeItem(key);
   }
@@ -75,7 +74,6 @@ form.addEventListener("submit", async (event) => {
       nynsa_id: values.nynsa_id.trim().toUpperCase(),
       password: values.password,
     };
-    if (values.mfa_code) payload.mfa_code = values.mfa_code;
     const response = await fetch("/api/v1/auth/admin/login", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
@@ -84,20 +82,6 @@ form.addEventListener("submit", async (event) => {
     const body = await response.json();
     if (!response.ok) {
       throw new Error(body.error?.message || "Those details don’t match.");
-    }
-    if (body.mfa_required) {
-      const field = document.querySelector("#admin-mfa-field");
-      field.hidden = false;
-      field.querySelector("input").disabled = false;
-      field.querySelector("input").required = true;
-      showMessage("Enter the current code from your authenticator app.");
-      return;
-    }
-    if (body.mfa_enrollment_required) {
-      clearExistingSession();
-      sessionStorage.setItem("nynsa-admin-mfa-enrollment", JSON.stringify(body));
-      window.location.assign("/");
-      return;
     }
     if (!body.access_token) {
       throw new Error("The server did not return a verified administrator session.");
@@ -110,9 +94,6 @@ form.addEventListener("submit", async (event) => {
     sessionStorage.setItem("nynsa-portal", "administrator");
     sessionStorage.setItem("nynsa-position", body.position);
     sessionStorage.setItem("nynsa-destination", body.destination || "/admin/overview");
-    if (body.must_change_password) {
-      sessionStorage.setItem("nynsa-must-change-password", "true");
-    }
     window.location.assign("/");
   } catch (error) {
     showMessage(error.message);

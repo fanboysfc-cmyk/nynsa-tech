@@ -640,7 +640,21 @@ def test_username_magic_link_is_revoked_before_username_is_returned(monkeypatch)
     assert signed_out == ["temporary-authentication-token"]
 
 
-def test_admin_without_verified_factor_receives_only_a_restricted_setup_token(monkeypatch):
+@pytest.mark.parametrize(
+    ("position", "destination"),
+    [
+        ("CEO", "/admin/ceo"),
+        ("CTO", "/admin/cto"),
+        ("COO", "/admin/coo"),
+        ("CFO", "/admin/cfo"),
+        ("Head of Marketing & Communications", "/admin/marketing"),
+    ],
+)
+def test_admin_login_issues_session_without_mfa_and_uses_database_dashboard(
+    monkeypatch,
+    position,
+    destination,
+):
     user_id = "20000000-0000-0000-0000-000000000001"
     monkeypatch.setattr(settings, "supabase_url", "https://database.example")
     monkeypatch.setattr(settings, "supabase_anon_key", "test-publishable")
@@ -654,11 +668,16 @@ def test_admin_without_verified_factor_receives_only_a_restricted_setup_token(mo
             return True
 
         async def get_profile(self):
-            return {"id": user_id, "disabled": False, "must_change_password": True}
+            return {"id": user_id, "disabled": False, "must_change_password": False}
 
         async def get_platform_admin(self, subject):
             assert subject == user_id
-            return {"is_active": True, "position": "CTO"}
+            return {
+                "user_id": user_id,
+                "is_active": True,
+                "position": position,
+                "destination": destination,
+            }
 
     class FakeSystemRepository:
         async def resolve_platform_admin_email(self, nynsa_id):
@@ -671,15 +690,12 @@ def test_admin_without_verified_factor_receives_only_a_restricted_setup_token(mo
     async def sign_in(email, password, client_ip):
         assert email == "admin@example.com"
         assert password == "Aa1!bcde"
-        return {"access_token": "setup-access", "refresh_token": "must-not-leak"}
+        return {"access_token": "verified-access", "refresh_token": "verified-refresh"}
 
     async def verify_token(token, client_ip=None):
-        assert token == "setup-access"
+        assert token == "verified-access"
         verify_calls.append(token)
         return {"sub": user_id, "session_id": "test-session", "aal": "aal1"}
-
-    async def no_factors(token, client_ip):
-        return []
 
     events = []
     verify_calls = []
@@ -687,13 +703,16 @@ def test_admin_without_verified_factor_receives_only_a_restricted_setup_token(mo
     async def record_event(request, identifier, client_ip, result, action, **kwargs):
         events.append((result, action, kwargs))
 
+    async def unexpected_mfa(*args, **kwargs):
+        raise AssertionError("administrator sign-in must not invoke MFA")
+
     monkeypatch.setattr(platform_app, "check_signin_rate_limit", no_rate_limit)
     monkeypatch.setattr(platform_app, "system_repository", lambda: FakeSystemRepository())
     monkeypatch.setattr(platform_app, "platform_repository", lambda authorization: FakeRepository())
     monkeypatch.setattr(platform_app, "record_auth_event", record_event)
     monkeypatch.setattr(platform_app.supabase_auth, "sign_in_with_password", sign_in)
     monkeypatch.setattr(platform_app.supabase_auth, "verify_access_token", verify_token)
-    monkeypatch.setattr(platform_app.supabase_auth, "list_mfa_factors", no_factors)
+    monkeypatch.setattr(platform_app, "complete_mfa_if_required", unexpected_mfa)
 
     response = client.post("/api/v1/auth/admin/login", json={
         "nynsa_id": "NYN-2345-ABCD",
@@ -702,13 +721,123 @@ def test_admin_without_verified_factor_receives_only_a_restricted_setup_token(mo
 
     assert response.status_code == 200
     assert response.json() == {
-        "mfa_enrollment_required": True,
-        "setup_token": "setup-access",
+        "access_token": "verified-access",
+        "refresh_token": "verified-refresh",
+        "destination": destination,
+        "position": position,
         "portal": "administrator",
-        "position": "CTO",
+        "must_change_password": False,
     }
-    assert verify_calls == ["setup-access"]
-    assert events[0][0:2] == ("REFUSED", "authentication.admin_mfa_enrollment_required")
+    assert verify_calls == ["verified-access"]
+    assert events[0][0:2] == ("SUCCESS", "authentication.admin_sign_in")
+
+
+def test_admin_login_rejects_invalid_password_with_generic_response(monkeypatch):
+    user_id = "20000000-0000-0000-0000-000000000001"
+    monkeypatch.setattr(settings, "supabase_url", "https://database.example")
+    monkeypatch.setattr(settings, "supabase_anon_key", "test-publishable")
+    monkeypatch.setattr(settings, "supabase_secret_key", "test-secret")
+    monkeypatch.setattr(platform_app, "request_ip", lambda request: "203.0.113.4")
+    events = []
+
+    class FakeSystemRepository:
+        async def resolve_platform_admin_email(self, nynsa_id):
+            return "admin@example.com"
+
+    async def no_rate_limit(*args):
+        return False
+
+    async def invalid_password(*args):
+        raise platform_app.AuthenticationError("private provider details")
+
+    async def record_event(request, identifier, client_ip, result, action, **kwargs):
+        events.append((result, action))
+
+    async def sign_out(session, client_ip):
+        assert session == {}
+
+    monkeypatch.setattr(platform_app, "check_signin_rate_limit", no_rate_limit)
+    monkeypatch.setattr(platform_app, "system_repository", lambda: FakeSystemRepository())
+    monkeypatch.setattr(platform_app, "record_auth_event", record_event)
+    monkeypatch.setattr(platform_app.supabase_auth, "sign_in_with_password", invalid_password)
+    monkeypatch.setattr(platform_app, "sign_out_unreleased_session", sign_out)
+
+    response = client.post(
+        "/api/v1/auth/admin/login",
+        json={"nynsa_id": "NYN-2345-ABCD", "password": "Aa1!bcde"},
+    )
+
+    assert response.status_code == 401
+    assert response.json()["error"]["message"] == "Those details don’t match."
+    assert events == [("FAILURE", "authentication.admin_sign_in_failed")]
+
+
+def test_admin_refresh_accepts_aal1_and_preserves_database_dashboard(monkeypatch):
+    user_id = "20000000-0000-0000-0000-000000000001"
+    monkeypatch.setattr(settings, "supabase_url", "https://database.example")
+    monkeypatch.setattr(settings, "supabase_anon_key", "test-publishable")
+    monkeypatch.setattr(settings, "supabase_secret_key", "test-secret")
+    monkeypatch.setattr(platform_app, "request_ip", lambda request: "203.0.113.4")
+
+    class FakeRepository:
+        async def is_active_session(self, session_id, subject):
+            assert session_id == "refreshed-session"
+            assert subject == user_id
+            return True
+
+        async def get_profile(self):
+            return {"id": user_id, "disabled": False, "must_change_password": False}
+
+        async def get_platform_admin(self, subject):
+            assert subject == user_id
+            return {
+                "is_active": True,
+                "position": "CTO",
+                "destination": "/admin/cto",
+            }
+
+    async def refresh_session(refresh_token, client_ip):
+        assert refresh_token == "existing-refresh-token"
+        return {"access_token": "refreshed-access-token", "refresh_token": "rotated-refresh"}
+
+    async def verify_access_token(token, client_ip):
+        assert token == "refreshed-access-token"
+        return {
+            "sub": user_id,
+            "session_id": "refreshed-session",
+            "aal": "aal1",
+        }
+
+    async def record_event(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(
+        platform_app.supabase_auth,
+        "refresh_session",
+        refresh_session,
+    )
+    monkeypatch.setattr(
+        platform_app.supabase_auth,
+        "verify_access_token",
+        verify_access_token,
+    )
+    monkeypatch.setattr(platform_app, "platform_repository", lambda _: FakeRepository())
+    monkeypatch.setattr(platform_app, "record_auth_event", record_event)
+
+    response = client.post(
+        "/api/v1/auth/refresh",
+        json={
+            "refresh_token": "existing-refresh-token",
+            "portal": "administrator",
+            "position": "CTO",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["access_token"] == "refreshed-access-token"
+    assert response.json()["portal"] == "administrator"
+    assert response.json()["position"] == "CTO"
+    assert response.json()["destination"] == "/admin/cto"
 
 
 @pytest.mark.parametrize(
@@ -1237,7 +1366,7 @@ def test_admin_setup_page_explains_invitation_only_flow():
     assert 'id="admin-bootstrap-confirm-password" name="confirm_password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" disabled' in html
     assert html.count('class="password-toggle"') == 2
     assert "Use at least 8 characters" in html
-    assert "Use this same password for your first NYNSA ID sign-in" in html
+    assert "Use this same password with your NYNSA ID to sign in after setup" in html
     assert 'button.dataset.passwordInput' in javascript
     assert 'id="admin-created-id"' in html
     assert 'fetch("/api/v1/admin/bootstrap/status")' in javascript
@@ -1248,11 +1377,17 @@ def test_admin_setup_page_explains_invitation_only_flow():
 def test_admin_login_page_uses_nynsa_id_and_separate_recovery():
     html = Path("frontend/admin-login.html").read_text(encoding="utf-8")
     javascript = Path("frontend/admin-login.js").read_text(encoding="utf-8")
+    app_javascript = Path("frontend/app.js").read_text(encoding="utf-8")
 
     assert 'name="nynsa_id"' in html
     assert 'name="email"' not in html.split('<form id="admin-login-form"', 1)[1].split("</form>", 1)[0]
+    assert 'id="admin-mfa-field"' not in html
     assert 'src="/assets/admin-login.js"' in html
     assert 'fetch("/api/v1/auth/admin/login"' in javascript
+    assert "body.destination || \"/admin/overview\"" in javascript
+    assert 'window.location.assign("/")' in javascript
+    assert "mfa_enrollment_required" not in javascript
+    assert "nynsa-admin-mfa-enrollment" not in app_javascript
     assert '"/api/v1/auth/admin/id-recovery/verify-link"' in javascript
     assert '"/api/v1/auth/recover"' in javascript
 
@@ -1384,6 +1519,10 @@ def test_password_recovery_accepts_email_otp_token_and_rejects_password_session(
         async def get_profile(self):
             return {"id": user_id, "disabled": False, "must_change_password": False}
 
+        async def get_platform_admin(self, subject):
+            assert subject == user_id
+            return None
+
     class FakeSystemRepository:
         async def complete_password_change(self, subject):
             completed.append(subject)
@@ -1442,6 +1581,69 @@ def test_password_recovery_accepts_email_otp_token_and_rejects_password_session(
     assert mismatched_subject.status_code == 401
     assert updates == [("otp", "ChangedPassword1!")]
     assert completed == [user_id]
+
+
+def test_admin_can_change_password_without_mfa(monkeypatch):
+    user_id = "20000000-0000-0000-0000-000000000021"
+    updates = []
+    profile = {"disabled": False}
+
+    class FakeRepository:
+        async def get_profile(self):
+            return {
+                "id": user_id,
+                "disabled": profile["disabled"],
+                "must_change_password": False,
+            }
+
+        async def get_platform_admin(self, subject):
+            assert subject == user_id
+            return {"is_active": True, "position": "CTO"}
+
+    class FakeSystemRepository:
+        async def complete_password_change(self, subject):
+            assert subject == user_id
+
+    async def verify_access_token(token, client_ip):
+        return {"sub": user_id, "aal": "aal1"}
+
+    async def update_password(token, password, client_ip):
+        updates.append((token, password))
+
+    async def record_event(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(settings, "supabase_url", "https://database.example")
+    monkeypatch.setattr(settings, "supabase_anon_key", "test-publishable")
+    monkeypatch.setattr(settings, "supabase_secret_key", "test-secret")
+    monkeypatch.setattr(platform_app, "request_ip", lambda request: "203.0.113.4")
+    monkeypatch.setattr(platform_app.supabase_auth, "verify_access_token", verify_access_token)
+    monkeypatch.setattr(platform_app.supabase_auth, "update_password", update_password)
+    monkeypatch.setattr(platform_app, "platform_repository", lambda _: FakeRepository())
+    monkeypatch.setattr(platform_app, "system_repository", lambda: FakeSystemRepository())
+    monkeypatch.setattr(platform_app, "record_auth_event", record_event)
+    platform_app.app.dependency_overrides[platform_app.identity_from_header] = lambda: user_id
+
+    try:
+        response = client.post(
+            "/api/v1/auth/reset-password",
+            headers={"Authorization": "Bearer administrator-access-token"},
+            json={"password": "ChangedPassword4!"},
+        )
+        profile["disabled"] = True
+        suspended_response = client.post(
+            "/api/v1/auth/reset-password",
+            headers={"Authorization": "Bearer administrator-access-token"},
+            json={"password": "ChangedPassword5!"},
+        )
+    finally:
+        platform_app.app.dependency_overrides.pop(platform_app.identity_from_header, None)
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "password_updated"}
+    assert suspended_response.status_code == 403
+    assert suspended_response.json()["error"]["code"] == "ACCOUNT_SUSPENDED"
+    assert updates == [("administrator-access-token", "ChangedPassword4!")]
 
 
 def _configure_admin_bootstrap(monkeypatch, bootstrap_secret="test-bootstrap-secret-with-at-least-32-chars"):
@@ -1563,8 +1765,6 @@ def test_admin_bootstrap_creates_one_role_without_returning_a_session(monkeypatc
         "nynsa_id": "NYN-2345-ABCD",
         "position": "CTO",
         "revenue_share_bps": 2375,
-        "must_change_password": True,
-        "mfa_required": True,
     }
     assert created_users == [(
         "cto@example.com",
