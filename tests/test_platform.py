@@ -2,6 +2,7 @@ from fastapi.testclient import TestClient
 from pathlib import Path
 import asyncio
 import backend.app as platform_app
+import httpx
 import pytest
 from pydantic import ValidationError
 
@@ -9,6 +10,31 @@ from backend.app import BusinessLoginRequest, app, probe_database, settings, use
 
 
 client = TestClient(app)
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected_error"),
+    [
+        (401, platform_app.RepositoryError),
+        (404, platform_app.RecordNotFound),
+        (503, platform_app.RepositoryError),
+    ],
+)
+def test_supabase_repository_errors_preserve_upstream_status(
+    status_code,
+    expected_error,
+):
+    repository = platform_app.SupabasePlatformRepository(
+        "https://database.example",
+        "test-publishable",
+        "test-access-token",
+        "test-secret",
+    )
+
+    with pytest.raises(expected_error) as error:
+        repository.handle(httpx.Response(status_code))
+
+    assert error.value.status_code == status_code
 
 
 def test_health():
@@ -670,6 +696,81 @@ def test_admin_without_verified_factor_receives_only_a_restricted_setup_token(mo
         "position": "CTO",
     }
     assert events[0][0:2] == ("REFUSED", "authentication.admin_mfa_enrollment_required")
+
+
+@pytest.mark.parametrize(
+    ("failure_phase", "expected_phase"),
+    [
+        ("resolve", "resolve_admin_id"),
+        ("profile", "read_profile"),
+    ],
+)
+def test_admin_login_logs_safe_verification_phase(
+    monkeypatch,
+    caplog,
+    failure_phase,
+    expected_phase,
+):
+    user_id = "20000000-0000-0000-0000-000000000001"
+    private_nynsa_id = "NYN-2345-ABCD"
+    private_password = "private-password"
+    private_email = "private@example.com"
+    monkeypatch.setattr(settings, "supabase_url", "https://database.example")
+    monkeypatch.setattr(settings, "supabase_anon_key", "test-publishable")
+    monkeypatch.setattr(settings, "supabase_secret_key", "test-secret")
+    monkeypatch.setattr(platform_app, "request_ip", lambda request: "203.0.113.4")
+
+    class FakeSystemRepository:
+        async def resolve_platform_admin_email(self, nynsa_id):
+            if failure_phase == "resolve":
+                raise platform_app.RepositoryError("private upstream text", 503)
+            return private_email
+
+    class FakeRepository:
+        async def get_profile(self):
+            if failure_phase == "profile":
+                raise platform_app.RepositoryError("private upstream text", 503)
+            return {"id": user_id, "disabled": False}
+
+        async def get_platform_admin(self, subject):
+            return {"user_id": subject, "is_active": True, "position": "CTO"}
+
+    async def no_rate_limit(*args):
+        return False
+
+    async def sign_in(email, password, client_ip):
+        assert email == private_email
+        assert password == private_password
+        return {"access_token": "private-access-token", "refresh_token": "private-refresh-token"}
+
+    async def verify_token(token, client_ip=None):
+        return {"sub": user_id, "aal": "aal1"}
+
+    async def sign_out(session, client_ip):
+        return None
+
+    monkeypatch.setattr(platform_app, "check_signin_rate_limit", no_rate_limit)
+    monkeypatch.setattr(platform_app, "system_repository", lambda: FakeSystemRepository())
+    monkeypatch.setattr(platform_app, "platform_repository", lambda authorization: FakeRepository())
+    monkeypatch.setattr(platform_app.supabase_auth, "sign_in_with_password", sign_in)
+    monkeypatch.setattr(platform_app.supabase_auth, "verify_access_token", verify_token)
+    monkeypatch.setattr(platform_app, "sign_out_unreleased_session", sign_out)
+
+    response = client.post(
+        "/api/v1/auth/admin/login",
+        json={"nynsa_id": private_nynsa_id, "password": private_password},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "AUTHORIZATION_UNAVAILABLE"
+    assert expected_phase in caplog.text
+    assert "RepositoryError" in caplog.text
+    assert "upstream_status=503" in caplog.text
+    assert private_nynsa_id not in caplog.text
+    assert private_password not in caplog.text
+    assert private_email not in caplog.text
+    assert "private upstream text" not in caplog.text
+    assert "private-access-token" not in caplog.text
 
 
 @pytest.mark.parametrize(

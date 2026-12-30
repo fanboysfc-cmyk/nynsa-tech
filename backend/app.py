@@ -2158,6 +2158,7 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
         )
         raise PlatformError(401, "AUTH_INVALID", "Those details don’t match.")
 
+    verification_phase = "resolve_admin_id"
     try:
         email = await system_repository().resolve_platform_admin_email(nynsa_id)
         if not email:
@@ -2177,11 +2178,15 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
             )
             raise PlatformError(401, "AUTH_INVALID", "Those details don’t match.")
 
+        verification_phase = "password_sign_in"
         session = await supabase_auth.sign_in_with_password(email, payload.password, client_ip)
+        verification_phase = "verify_access_token"
         claims = await supabase_auth.verify_access_token(session["access_token"], client_ip)
         subject = str(claims["sub"])
         repository = platform_repository(f"Bearer {session['access_token']}")
+        verification_phase = "read_profile"
         profile = await active_account_profile(repository)
+        verification_phase = "read_admin"
         admin = await repository.get_platform_admin(subject)
         if (
             not profile
@@ -2193,6 +2198,7 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
                 request, nynsa_id, client_ip, "authentication.admin_sign_in_failed", actor_id=subject
             )
 
+        verification_phase = "verify_mfa"
         verified_session = await complete_mfa_if_required(
             session,
             payload.mfa_code,
@@ -2213,7 +2219,9 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
         verified_repository = platform_repository(
             f"Bearer {verified_session['access_token']}"
         )
+        verification_phase = "recheck_profile_after_mfa"
         verified_profile = await active_account_profile(verified_repository)
+        verification_phase = "recheck_admin_after_mfa"
         verified_admin = await verified_repository.get_platform_admin(subject)
         if (
             not verified_profile
@@ -2248,6 +2256,16 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
         await sign_out_unreleased_session(locals().get("session", {}), client_ip)
         await reject_login(request, nynsa_id, client_ip, "authentication.admin_sign_in_failed")
     except (RepositoryError, httpx.HTTPError) as exc:
+        status_code = getattr(exc, "status_code", None)
+        if status_code is None:
+            status_code = getattr(getattr(exc, "response", None), "status_code", None)
+        logger.error(
+            "Administrator login verification failed "
+            "(phase=%s, error_type=%s, upstream_status=%s)",
+            verification_phase,
+            type(exc).__name__,
+            status_code,
+        )
         await sign_out_unreleased_session(locals().get("session", {}), client_ip)
         raise PlatformError(
             503, "AUTHORIZATION_UNAVAILABLE", "Administrator access could not be verified."
