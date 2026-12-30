@@ -502,6 +502,11 @@ def test_username_login_requires_authenticated_context_selection(monkeypatch):
             assert username == "sam.staff"
             return "sam@example.com"
 
+        async def is_active_session(self, session_id, subject):
+            assert session_id == "test-session"
+            assert subject == user_id
+            return True
+
         async def get_profile(self):
             return {"id": user_id, "disabled": False}
 
@@ -555,7 +560,7 @@ def test_username_login_requires_authenticated_context_selection(monkeypatch):
         return {"access_token": "probe-session"}
 
     async def verify(token, client_ip):
-        return {"sub": user_id}
+        return {"sub": user_id, "session_id": "test-session"}
 
     async def sign_out(token, client_ip):
         signouts.append(token)
@@ -643,6 +648,11 @@ def test_admin_without_verified_factor_receives_only_a_restricted_setup_token(mo
     monkeypatch.setattr(platform_app, "request_ip", lambda request: "203.0.113.4")
 
     class FakeRepository:
+        async def is_active_session(self, session_id, subject):
+            assert session_id == "test-session"
+            assert subject == user_id
+            return True
+
         async def get_profile(self):
             return {"id": user_id, "disabled": False, "must_change_password": True}
 
@@ -665,7 +675,7 @@ def test_admin_without_verified_factor_receives_only_a_restricted_setup_token(mo
 
     async def verify_token(token, client_ip=None):
         assert token == "setup-access"
-        return {"sub": user_id, "aal": "aal1"}
+        return {"sub": user_id, "session_id": "test-session", "aal": "aal1"}
 
     async def no_factors(token, client_ip):
         return []
@@ -727,6 +737,9 @@ def test_admin_login_logs_safe_verification_phase(
             return private_email
 
     class FakeRepository:
+        async def is_active_session(self, session_id, subject):
+            return True
+
         async def get_profile(self):
             if failure_phase == "profile":
                 raise platform_app.RepositoryError("private upstream text", 503)
@@ -744,7 +757,7 @@ def test_admin_login_logs_safe_verification_phase(
         return {"access_token": "private-access-token", "refresh_token": "private-refresh-token"}
 
     async def verify_token(token, client_ip=None):
-        return {"sub": user_id, "aal": "aal1"}
+        return {"sub": user_id, "session_id": "test-session", "aal": "aal1"}
 
     async def sign_out(session, client_ip):
         return None

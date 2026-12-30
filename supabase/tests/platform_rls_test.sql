@@ -1,6 +1,31 @@
 begin;
 create extension if not exists pgtap;
 
+select no_plan();
+
+select ok(
+  (select provolatile = 's'
+   from pg_proc
+   where oid = 'nynsa.touch_current_session()'::regprocedure),
+  'the RLS session validator is safe in read-only transactions'
+);
+select ok(
+  (select provolatile = 'v'
+   from pg_proc
+   where oid = 'nynsa.is_active_session(uuid,uuid)'::regprocedure)
+  and has_function_privilege(
+    'authenticated',
+    'nynsa.record_current_session_activity()',
+    'EXECUTE'
+  )
+  and not has_function_privilege(
+    'anon',
+    'nynsa.record_current_session_activity()',
+    'EXECUTE'
+  ),
+  'session activity is recorded only through the authenticated write-capable check'
+);
+
 insert into auth.users(id,email) values
   ('10000000-0000-0000-0000-000000000001','tenant-a@example.com'),
   ('10000000-0000-0000-0000-000000000002','tenant-b@example.com'),
@@ -99,13 +124,10 @@ on conflict(membership_id,branch_id) do update set status='ACTIVE',role_key=excl
 create or replace function nynsa.touch_current_session()
 returns boolean
 language sql
-volatile
+stable
 security definer
 set search_path = ''
 as $$ select true $$;
-
-select no_plan();
-
 select has_table('nynsa','branches','branch table exists');
 select has_table('nynsa','branch_assignments','branch assignments table exists');
 select has_table('nynsa','session_activity','session activity table exists');

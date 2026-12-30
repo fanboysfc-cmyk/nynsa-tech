@@ -890,6 +890,15 @@ async def username_login(payload: UsernameLoginRequest, request: Request):
         )
         user_id = str(claims["sub"])
         repository = platform_repository(f"Bearer {probe_session['access_token']}")
+        if not await repository.is_active_session(str(claims["session_id"]), user_id):
+            await sign_out_unreleased_session(probe_session, client_ip)
+            return await reject_login(
+                request,
+                username,
+                client_ip,
+                "authentication.username_sign_in_failed",
+                actor_id=user_id,
+            )
         profile = await active_account_profile(repository)
         if not profile:
             await sign_out_unreleased_session(probe_session, client_ip)
@@ -2184,6 +2193,12 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
         claims = await supabase_auth.verify_access_token(session["access_token"], client_ip)
         subject = str(claims["sub"])
         repository = platform_repository(f"Bearer {session['access_token']}")
+        verification_phase = "record_session_activity"
+        if not await repository.is_active_session(str(claims["session_id"]), subject):
+            await sign_out_unreleased_session(session, client_ip)
+            return await reject_login(
+                request, nynsa_id, client_ip, "authentication.admin_sign_in_failed", actor_id=subject
+            )
         verification_phase = "read_profile"
         profile = await active_account_profile(repository)
         verification_phase = "read_admin"
@@ -2219,6 +2234,23 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
         verified_repository = platform_repository(
             f"Bearer {verified_session['access_token']}"
         )
+        verification_phase = "record_mfa_session_activity"
+        verified_claims = await supabase_auth.verify_access_token(
+            verified_session["access_token"],
+            client_ip,
+        )
+        if not await verified_repository.is_active_session(
+            str(verified_claims["session_id"]),
+            subject,
+        ):
+            await sign_out_unreleased_session(verified_session, client_ip)
+            return await reject_login(
+                request,
+                nynsa_id,
+                client_ip,
+                "authentication.admin_sign_in_failed",
+                actor_id=subject,
+            )
         verification_phase = "recheck_profile_after_mfa"
         verified_profile = await active_account_profile(verified_repository)
         verification_phase = "recheck_admin_after_mfa"
@@ -2346,6 +2378,15 @@ async def business_login(payload: BusinessLoginRequest, request: Request):
         claims = await supabase_auth.verify_access_token(session["access_token"], client_ip)
         subject = str(claims["sub"])
         repository = platform_repository(f"Bearer {session['access_token']}")
+        if not await repository.is_active_session(str(claims["session_id"]), subject):
+            await sign_out_unreleased_session(session, client_ip)
+            return await reject_login(
+                request,
+                email,
+                client_ip,
+                "authentication.business_sign_in_failed",
+                actor_id=subject,
+            )
         profile = await active_account_profile(repository)
         memberships = await repository.list_memberships()
         match = matching_business_membership(
