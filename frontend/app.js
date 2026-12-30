@@ -1,3 +1,5 @@
+import {sessionFailureAction, sessionFailureMessage} from "./session-policy.mjs";
+
 const state = {
   accessToken: sessionStorage.getItem("nynsa-access-token"),
   refreshToken: sessionStorage.getItem("nynsa-refresh-token"),
@@ -97,6 +99,8 @@ async function api(path, options = {}) {
       }
       sessionStorage.setItem("nynsa-access-token", state.accessToken);
       sessionStorage.setItem("nynsa-refresh-token", state.refreshToken);
+      sessionStorage.setItem("nynsa-portal", state.portal);
+      sessionStorage.setItem("nynsa-position", state.position);
       sessionStorage.setItem("nynsa-destination", state.destination);
       if (state.mustChangePassword) sessionStorage.setItem("nynsa-must-change-password", "true");
       else sessionStorage.removeItem("nynsa-must-change-password");
@@ -110,14 +114,29 @@ async function api(path, options = {}) {
       if (state.branchId) headers.set("X-Branch-ID", state.branchId);
       else headers.delete("X-Branch-ID");
       response = await fetch(path, {...options, headers});
+    } else {
+      response = refresh;
     }
   }
 
-  const body = await response.json();
   if (!response.ok) {
-    throw new Error(body.error?.message || `Request failed (${response.status})`);
+    const body = await response.json().catch(() => ({}));
+    throw new ApiError(
+      response.status,
+      body.error?.code || "",
+      body.error?.message || `Request failed (${response.status})`,
+    );
   }
-  return body;
+  return response.json();
+}
+
+class ApiError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
 }
 
 const AUTH_STATES = {
@@ -261,6 +280,10 @@ async function renderWorkspaceView(view) {
     try {
       await renderAdminWorkspaceView(adminView);
     } catch (error) {
+      if (sessionFailureAction(error.status) === "sign-out") {
+        await signOut("Please sign in again.");
+        return;
+      }
       content.innerHTML = `<section class="panel"><h2>Unable to load</h2><p>${escapeHtml(error.message)}</p></section>`;
     }
     return;
@@ -343,6 +366,10 @@ async function renderWorkspaceView(view) {
       `;
     }
   } catch (error) {
+    if (sessionFailureAction(error.status) === "sign-out") {
+      await signOut("Please sign in again.");
+      return;
+    }
     content.innerHTML = `<div class="panel"><h2>Unable to load</h2><p>${escapeHtml(error.message)}</p></div>`;
   }
 }
@@ -836,6 +863,20 @@ async function signOut(reason = "Signed out") {
   showToast(signOutFailed ? `${reason} Local data was cleared, but the server could not confirm sign-out.` : reason, signOutFailed);
 }
 
+async function handleSessionCheckFailure(error, destination) {
+  if (sessionFailureAction(error.status) === "sign-out") {
+    await signOut("Please sign in again.");
+    return;
+  }
+  scheduleIdleSignOut();
+  try {
+    await showWorkspace(destination);
+  } catch (workspaceError) {
+    showToast(workspaceError.message, true);
+  }
+  showToast(sessionFailureMessage(error.status), true);
+}
+
 $("#workspace-signout").addEventListener("click", () => signOut());
 
 function scheduleIdleSignOut() {
@@ -1130,15 +1171,19 @@ async function establishSession(session) {
   }
   try {
     await api("/api/v1/me");
-    scheduleIdleSignOut();
+  } catch (error) {
+    await handleSessionCheckFailure(error, session.destination);
+    return;
+  }
+  scheduleIdleSignOut();
+  try {
     await showWorkspace(session.destination);
   } catch (error) {
-    state.accessToken = null;
-    state.refreshToken = null;
-    state.businessId = null;
-    state.branchId = null;
-    sessionStorage.clear();
-    throw error;
+    if (sessionFailureAction(error.status) === "sign-out") {
+      await signOut("Please sign in again.");
+    } else {
+      showToast(error.message, true);
+    }
   }
 }
 
@@ -1394,11 +1439,17 @@ if (isUsernameRecoveryLink) {
   if (state.mustChangePassword) {
     setAuthState(AUTH_STATES.PASSWORD_CHANGE);
   } else api("/api/v1/me")
-    .then(() => {
+    .then(async () => {
       scheduleIdleSignOut();
-      return showWorkspace(state.destination);
+      try {
+        await showWorkspace(state.destination);
+      } catch (error) {
+        if (sessionFailureAction(error.status) === "sign-out") {
+          await signOut("Please sign in again.");
+        } else {
+          showToast(error.message, true);
+        }
+      }
     })
-    .catch(() => {
-      signOut("Please sign in again.");
-    });
+    .catch((error) => handleSessionCheckFailure(error, state.destination));
 }

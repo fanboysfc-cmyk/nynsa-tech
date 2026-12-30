@@ -43,6 +43,85 @@ def test_health():
     assert response.json()["status"] == "ok"
 
 
+def test_me_awaits_profile_lookup_and_forwards_authorization(monkeypatch):
+    user_id = "20000000-0000-0000-0000-000000000030"
+    observed_authorization = []
+    monkeypatch.setattr(settings, "app_env", "production")
+
+    class FakeRepository:
+        async def get_profile(self):
+            return {"id": user_id, "display_name": "Admin", "disabled": False}
+
+    monkeypatch.setattr(
+        platform_app,
+        "platform_repository",
+        lambda authorization: (
+            observed_authorization.append(authorization) or FakeRepository()
+        ),
+    )
+    platform_app.app.dependency_overrides[platform_app.identity_from_header] = (
+        lambda: user_id
+    )
+    try:
+        response = client.get(
+            "/api/v1/me",
+            headers={"Authorization": "Bearer verified-access-token"},
+        )
+    finally:
+        platform_app.app.dependency_overrides.pop(
+            platform_app.identity_from_header,
+            None,
+        )
+
+    assert response.status_code == 200
+    assert response.json()["id"] == user_id
+    assert observed_authorization == ["Bearer verified-access-token"]
+
+
+@pytest.mark.parametrize(
+    ("upstream_status", "expected_status"),
+    [(401, 401), (403, 403), (503, 503)],
+)
+def test_me_preserves_profile_failure_status(
+    monkeypatch,
+    caplog,
+    upstream_status,
+    expected_status,
+):
+    caplog.set_level("INFO", logger="backend.app")
+    user_id = "20000000-0000-0000-0000-000000000031"
+    monkeypatch.setattr(settings, "app_env", "production")
+
+    class FakeRepository:
+        async def get_profile(self):
+            raise platform_app.RepositoryError("private upstream response", upstream_status)
+
+    monkeypatch.setattr(
+        platform_app,
+        "platform_repository",
+        lambda authorization: FakeRepository(),
+    )
+    platform_app.app.dependency_overrides[platform_app.identity_from_header] = (
+        lambda: user_id
+    )
+    try:
+        response = client.get(
+            "/api/v1/me",
+            headers={"Authorization": "Bearer verified-access-token"},
+        )
+    finally:
+        platform_app.app.dependency_overrides.pop(
+            platform_app.identity_from_header,
+            None,
+        )
+
+    assert response.status_code == expected_status
+    assert "private upstream response" not in response.text
+    assert "stage=session_account_lookup outcome=failure" in caplog.text
+    assert f"http_status={expected_status}" in caplog.text
+    assert "private upstream response" not in caplog.text
+
+
 def test_recovery_frontend_origin_uses_production_default_when_unconfigured(monkeypatch):
     monkeypatch.setattr(settings, "frontend_origin", "")
     monkeypatch.setattr(settings, "app_env", "production")
@@ -652,9 +731,11 @@ def test_username_magic_link_is_revoked_before_username_is_returned(monkeypatch)
 )
 def test_admin_login_issues_session_without_mfa_and_uses_database_dashboard(
     monkeypatch,
+    caplog,
     position,
     destination,
 ):
+    caplog.set_level("INFO", logger="backend.app")
     user_id = "20000000-0000-0000-0000-000000000001"
     monkeypatch.setattr(settings, "supabase_url", "https://database.example")
     monkeypatch.setattr(settings, "supabase_anon_key", "test-publishable")
@@ -730,6 +811,11 @@ def test_admin_login_issues_session_without_mfa_and_uses_database_dashboard(
     }
     assert verify_calls == ["verified-access"]
     assert events[0][0:2] == ("SUCCESS", "authentication.admin_sign_in")
+    assert "stage=admin_id_resolution outcome=success http_status=200" in caplog.text
+    assert "stage=admin_access_token_verification outcome=success" in caplog.text
+    assert "Aa1!bcde" not in caplog.text
+    assert "NYN-2345-ABCD" not in caplog.text
+    assert "verified-access" not in caplog.text
 
 
 def test_admin_login_rejects_invalid_password_with_generic_response(monkeypatch):
@@ -838,6 +924,63 @@ def test_admin_refresh_accepts_aal1_and_preserves_database_dashboard(monkeypatch
     assert response.json()["portal"] == "administrator"
     assert response.json()["position"] == "CTO"
     assert response.json()["destination"] == "/admin/cto"
+
+
+@pytest.mark.parametrize(
+    ("upstream_status", "expected_status", "expected_code"),
+    [
+        (401, 401, "AUTH_SESSION_EXPIRED"),
+        (403, 403, "SESSION_ACCESS_DENIED"),
+        (503, 503, "SESSION_REFRESH_UNAVAILABLE"),
+    ],
+)
+def test_admin_refresh_preserves_upstream_session_check_status(
+    monkeypatch,
+    caplog,
+    upstream_status,
+    expected_status,
+    expected_code,
+):
+    caplog.set_level("INFO", logger="backend.app")
+    user_id = "20000000-0000-0000-0000-000000000032"
+    monkeypatch.setattr(settings, "supabase_url", "https://database.example")
+    monkeypatch.setattr(settings, "supabase_anon_key", "test-publishable")
+    monkeypatch.setattr(settings, "supabase_secret_key", "test-secret")
+    monkeypatch.setattr(platform_app, "request_ip", lambda request: "203.0.113.4")
+
+    class FakeRepository:
+        async def is_active_session(self, session_id, subject):
+            raise platform_app.RepositoryError("private upstream text", upstream_status)
+
+    async def refresh_session(refresh_token, client_ip):
+        return {"access_token": "refreshed-access-token", "refresh_token": "rotated-refresh"}
+
+    async def verify_access_token(token, client_ip):
+        return {
+            "sub": user_id,
+            "session_id": "refreshed-session",
+            "aal": "aal1",
+        }
+
+    monkeypatch.setattr(platform_app.supabase_auth, "refresh_session", refresh_session)
+    monkeypatch.setattr(platform_app.supabase_auth, "verify_access_token", verify_access_token)
+    monkeypatch.setattr(platform_app, "platform_repository", lambda _: FakeRepository())
+
+    response = client.post(
+        "/api/v1/auth/refresh",
+        json={
+            "refresh_token": "existing-refresh-token",
+            "portal": "administrator",
+            "position": "CTO",
+        },
+    )
+
+    assert response.status_code == expected_status
+    assert response.json()["error"]["code"] == expected_code
+    assert "private upstream text" not in response.text
+    assert "stage=session_refresh_validation outcome=failure" in caplog.text
+    assert f"http_status={expected_status if expected_status < 500 else 503}" in caplog.text
+    assert "private upstream text" not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -1384,7 +1527,8 @@ def test_admin_login_page_uses_nynsa_id_and_separate_recovery():
     assert 'id="admin-mfa-field"' not in html
     assert 'src="/assets/admin-login.js"' in html
     assert 'fetch("/api/v1/auth/admin/login"' in javascript
-    assert "body.destination || \"/admin/overview\"" in javascript
+    assert 'body.portal !== "administrator"' in javascript
+    assert 'administratorDestinations[body.position] !== body.destination' in javascript
     assert 'window.location.assign("/")' in javascript
     assert "mfa_enrollment_required" not in javascript
     assert "nynsa-admin-mfa-enrollment" not in app_javascript
@@ -1858,6 +2002,40 @@ def test_admin_dashboard_uses_the_user_scoped_database_repository(monkeypatch):
     assert response.json()["revenue"] == []
 
 
+@pytest.mark.parametrize(
+    ("upstream_status", "expected_status"),
+    [(400, 403), (403, 403), (503, 503)],
+)
+def test_admin_dashboard_distinguishes_denial_from_service_failure(
+    monkeypatch,
+    upstream_status,
+    expected_status,
+):
+    user = client.post("/api/v1/users/register", json={
+        "email": f"dashboard-denied-{upstream_status}@example.com",
+        "display_name": "Business User",
+    }).json()
+    _configure_admin_bootstrap(monkeypatch)
+    monkeypatch.setattr(settings, "app_env", "development")
+
+    class FakeRepository:
+        async def get_platform_admin_dashboard(self):
+            raise platform_app.RepositoryError("private database response", upstream_status)
+
+    monkeypatch.setattr(
+        platform_app,
+        "platform_repository",
+        lambda authorization: FakeRepository(),
+    )
+    response = client.get(
+        "/api/v1/admin/dashboard",
+        headers={"X-User-ID": user["id"]},
+    )
+
+    assert response.status_code == expected_status
+    assert "private database response" not in response.text
+
+
 def test_admin_profile_update_normalizes_values_and_audits_success(monkeypatch):
     user = client.post("/api/v1/users/register", json={
         "email": "profile-admin@example.com",
@@ -1967,6 +2145,12 @@ def test_admin_account_settings_contract_and_five_position_setup_gate():
     assert '"/api/v1/admin/recovery-email"' in javascript
     assert '"/api/v1/auth/reset-password"' in javascript
     assert "status.available_positions?.length === 0" in admin_login
+    assert 'body.portal !== "administrator"' in admin_login
+    assert 'sessionStorage.setItem("nynsa-portal", body.portal)' in admin_login
+    assert "sessionFailureAction(error.status)" in javascript
+    assert 'sessionStorage.setItem("nynsa-portal", state.portal)' in javascript
+    assert 'sessionStorage.setItem("nynsa-position", state.position)' in javascript
+    assert "sessionStorage.clear()" not in javascript
     assert 'window.location.replace("/admin-login.html?setup=complete")' in admin_setup
     assert ".admin-sample-panel" in stylesheet
     assert ".admin-account-form" in stylesheet

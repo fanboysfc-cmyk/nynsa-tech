@@ -478,6 +478,21 @@ def normalized_label(value: str) -> str:
     return " ".join(value.casefold().split())
 
 
+def log_auth_diagnostic(
+    stage: str,
+    outcome: str,
+    http_status: int,
+    error_category: str = "none",
+) -> None:
+    logger.info(
+        "Authentication diagnostic stage=%s outcome=%s http_status=%s error_category=%s",
+        stage,
+        outcome,
+        http_status,
+        error_category,
+    )
+
+
 async def record_auth_event(
     request: Request,
     identifier: str,
@@ -824,8 +839,28 @@ def public_auth_config():
 
 
 @app.get("/api/v1/me")
-async def me(user_id: str = Depends(identity_from_header)):
-    return account(user_id=user_id)
+async def me(
+    authorization: str = Header(default="", alias="Authorization"),
+    user_id: str = Depends(identity_from_header),
+):
+    try:
+        profile = await account(authorization=authorization, user_id=user_id)
+    except PlatformError as exc:
+        category = {
+            401: "unauthenticated",
+            403: "permission_denied",
+            404: "account_not_found",
+            503: "upstream_unavailable",
+        }.get(exc.status_code, "request_failed")
+        log_auth_diagnostic(
+            "session_account_lookup",
+            "failure",
+            exc.status_code,
+            category,
+        )
+        raise
+    log_auth_diagnostic("session_account_lookup", "success", 200)
+    return profile
 
 
 @app.post("/api/v1/auth/signup")
@@ -1636,8 +1671,60 @@ async def auth_refresh(payload: RefreshRequest, request: Request):
                 or (role in ("owner", "manager") and claims.get("aal") != "aal2")
             ):
                 raise AuthenticationError("Please sign in again.")
-    except (AuthenticationError, RecordNotFound, RepositoryError, httpx.HTTPError) as exc:
+    except (AuthenticationError, RecordNotFound) as exc:
+        log_auth_diagnostic(
+            "session_refresh_validation",
+            "failure",
+            401,
+            "expired_or_invalid_session",
+        )
         raise PlatformError(401, "AUTH_SESSION_EXPIRED", "Please sign in again.") from exc
+    except RepositoryError as exc:
+        if exc.status_code == 401:
+            log_auth_diagnostic(
+                "session_refresh_validation",
+                "failure",
+                401,
+                "unauthenticated",
+            )
+            raise PlatformError(
+                401, "AUTH_SESSION_EXPIRED", "Please sign in again."
+            ) from exc
+        if exc.status_code == 403:
+            log_auth_diagnostic(
+                "session_refresh_validation",
+                "failure",
+                403,
+                "permission_denied",
+            )
+            raise PlatformError(
+                403,
+                "SESSION_ACCESS_DENIED",
+                "Session access is not available.",
+            ) from exc
+        log_auth_diagnostic(
+            "session_refresh_validation",
+            "failure",
+            503,
+            "upstream_unavailable",
+        )
+        raise PlatformError(
+            503,
+            "SESSION_REFRESH_UNAVAILABLE",
+            "Session refresh is temporarily unavailable.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        log_auth_diagnostic(
+            "session_refresh_validation",
+            "failure",
+            503,
+            "upstream_unavailable",
+        )
+        raise PlatformError(
+            503,
+            "SESSION_REFRESH_UNAVAILABLE",
+            "Session refresh is temporarily unavailable.",
+        ) from exc
 
     await record_auth_event(
         request,
@@ -1648,6 +1735,7 @@ async def auth_refresh(payload: RefreshRequest, request: Request):
         actor_id=user_id,
         business_id=payload.business_id,
     )
+    log_auth_diagnostic("session_refresh", "success", 200)
     session.update({
         "portal": payload.portal,
         "position": payload.position,
@@ -1775,6 +1863,12 @@ async def admin_bootstrap(payload: AdminBootstrapRequest, request: Request):
         payload.bootstrap_key,
         settings.platform_admin_bootstrap_secret,
     ):
+        log_auth_diagnostic(
+            "admin_bootstrap_secret_validation",
+            "failure",
+            401,
+            "invalid_bootstrap_secret",
+        )
         await reject_login(
             request,
             payload.email,
@@ -1784,6 +1878,7 @@ async def admin_bootstrap(payload: AdminBootstrapRequest, request: Request):
         )
         raise PlatformError(401, "AUTH_INVALID", "Those details don’t match.")
 
+    log_auth_diagnostic("admin_bootstrap_secret_validation", "success", 200)
     repository = system_repository()
     try:
         bootstrap = await repository.get_platform_admin_bootstrap_status()
@@ -1834,6 +1929,12 @@ async def admin_bootstrap(payload: AdminBootstrapRequest, request: Request):
             payload.display_name,
         )
     except (AuthenticationError, httpx.HTTPError) as exc:
+        log_auth_diagnostic(
+            "admin_auth_identity_creation",
+            "failure",
+            401,
+            "account_creation_failed",
+        )
         await reject_login(
             request,
             payload.email,
@@ -1847,13 +1948,14 @@ async def admin_bootstrap(payload: AdminBootstrapRequest, request: Request):
             "The account could not be created. Check the details and try again.",
         ) from exc
 
+    log_auth_diagnostic("admin_auth_identity_creation", "success", 201)
+
     async def rollback_auth_user() -> None:
         try:
             await supabase_auth.delete_user(user_id)
         except (AuthenticationError, httpx.HTTPError) as exc:
             logger.exception(
                 "Unable to roll back unassigned administrator Auth user",
-                extra={"user_id": user_id},
             )
             raise PlatformError(
                 503,
@@ -1874,6 +1976,12 @@ async def admin_bootstrap(payload: AdminBootstrapRequest, request: Request):
             "p_ip_hash": address_hash(client_ip),
         })
     except (RepositoryError, httpx.HTTPError) as exc:
+        log_auth_diagnostic(
+            "admin_database_registration",
+            "failure",
+            503,
+            "database_unavailable",
+        )
         await rollback_auth_user()
         await record_auth_event(
             request,
@@ -1895,6 +2003,12 @@ async def admin_bootstrap(payload: AdminBootstrapRequest, request: Request):
         or result.get("user_id") != user_id
         or result.get("position") != payload.position
     ):
+        log_auth_diagnostic(
+            "admin_database_registration",
+            "failure",
+            409,
+            "registration_rejected",
+        )
         await rollback_auth_user()
         code = result.get("code")
         await record_auth_event(
@@ -1936,6 +2050,7 @@ async def admin_bootstrap(payload: AdminBootstrapRequest, request: Request):
             "The administrator account could not be assigned to that position.",
         )
 
+    log_auth_diagnostic("admin_database_registration", "success", 201)
     return {
         "status": "created",
         "nynsa_id": result["nynsa_id"],
@@ -1958,6 +2073,16 @@ async def admin_dashboard(
     try:
         return await platform_repository(authorization).get_platform_admin_dashboard()
     except RepositoryError as exc:
+        if exc.status_code == 401:
+            raise PlatformError(
+                401, "UNAUTHENTICATED", "Please sign in again."
+            ) from exc
+        if exc.status_code == 429 or (exc.status_code or 0) >= 500:
+            raise PlatformError(
+                503,
+                "ADMIN_DASHBOARD_UNAVAILABLE",
+                "Administrator dashboard is unavailable.",
+            ) from exc
         raise PlatformError(
             403,
             "ADMIN_DASHBOARD_DENIED",
@@ -2176,12 +2301,19 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
     try:
         email = await system_repository().resolve_platform_admin_email(nynsa_id)
         if not email:
+            log_auth_diagnostic(
+                "admin_id_resolution",
+                "failure",
+                401,
+                "administrator_not_found",
+            )
             await reject_login(
                 request,
                 nynsa_id,
                 client_ip,
                 "authentication.admin_sign_in_failed",
             )
+        log_auth_diagnostic("admin_id_resolution", "success", 200)
         if await check_signin_rate_limit(request, email, client_ip):
             await record_auth_event(
                 request,
@@ -2194,26 +2326,54 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
 
         verification_phase = "password_sign_in"
         session = await supabase_auth.sign_in_with_password(email, payload.password, client_ip)
+        log_auth_diagnostic("admin_password_authentication", "success", 200)
         verification_phase = "verify_access_token"
         claims = await supabase_auth.verify_access_token(session["access_token"], client_ip)
+        log_auth_diagnostic("admin_access_token_verification", "success", 200)
         subject = str(claims["sub"])
         repository = platform_repository(f"Bearer {session['access_token']}")
         verification_phase = "record_session_activity"
         if not await repository.is_active_session(str(claims["session_id"]), subject):
+            log_auth_diagnostic(
+                "admin_active_session_check",
+                "failure",
+                401,
+                "inactive_session",
+            )
             await sign_out_unreleased_session(session, client_ip)
             return await reject_login(
                 request, nynsa_id, client_ip, "authentication.admin_sign_in_failed", actor_id=subject
             )
+        log_auth_diagnostic("admin_active_session_check", "success", 200)
         verification_phase = "read_profile"
         profile = await active_account_profile(repository)
+        log_auth_diagnostic(
+            "admin_account_status_check",
+            "success" if profile else "failure",
+            200 if profile else 401,
+            "none" if profile else "inactive_account",
+        )
         verification_phase = "read_admin"
         admin = await repository.get_platform_admin(subject)
         if not profile or not admin or not admin.get("is_active"):
+            log_auth_diagnostic(
+                "admin_role_authorization",
+                "failure",
+                401,
+                "inactive_or_unassigned_role",
+            )
             await sign_out_unreleased_session(session, client_ip)
             return await reject_login(
                 request, nynsa_id, client_ip, "authentication.admin_sign_in_failed", actor_id=subject
             )
+        log_auth_diagnostic("admin_role_authorization", "success", 200)
     except AuthenticationError as exc:
+        log_auth_diagnostic(
+            verification_phase,
+            "failure",
+            401,
+            "authentication_failed",
+        )
         logger.warning(
             "Administrator login authentication check failed "
             "(phase=%s, error_type=%s)",
@@ -2226,6 +2386,12 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
         status_code = getattr(exc, "status_code", None)
         if status_code is None:
             status_code = getattr(getattr(exc, "response", None), "status_code", None)
+        log_auth_diagnostic(
+            verification_phase,
+            "failure",
+            503,
+            "authorization_unavailable",
+        )
         logger.error(
             "Administrator login verification failed "
             "(phase=%s, error_type=%s, upstream_status=%s)",
@@ -2251,6 +2417,7 @@ async def admin_login(payload: AdminLoginRequest, request: Request):
     except PlatformError:
         await sign_out_unreleased_session(session, client_ip)
         raise
+    log_auth_diagnostic("admin_session_issued", "success", 200)
     return {
         "access_token": session["access_token"],
         "refresh_token": session.get("refresh_token"),
@@ -2539,8 +2706,24 @@ async def account(
         repo = platform_repository(authorization)
         try:
             profile = await repo.get_profile()
-        except Exception as exc:
+        except RecordNotFound as exc:
             raise PlatformError(404, "PROFILE_NOT_FOUND", "Profile not found") from exc
+        except RepositoryError as exc:
+            if exc.status_code == 401:
+                raise PlatformError(
+                    401, "UNAUTHENTICATED", "Please sign in again."
+                ) from exc
+            if exc.status_code == 403:
+                raise PlatformError(
+                    403, "PROFILE_ACCESS_DENIED", "Profile access is not available."
+                ) from exc
+            raise PlatformError(
+                503, "PROFILE_UNAVAILABLE", "Profile could not be loaded."
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise PlatformError(
+                503, "PROFILE_UNAVAILABLE", "Profile could not be loaded."
+            ) from exc
         return profile
     user = store.users[user_id]
     return {

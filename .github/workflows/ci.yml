@@ -31,6 +31,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: node --check frontend/app.js
+      - run: node --test tests/test_frontend_session_policy.mjs
       - run: npm run build
 
   database-rls:

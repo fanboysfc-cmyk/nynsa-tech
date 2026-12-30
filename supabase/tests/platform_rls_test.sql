@@ -327,6 +327,12 @@ select set_config(
     '{"sub":"10000000-0000-0000-0000-000000000001","role":"authenticated","aal":"aal2"}',
     true
 );
+select throws_ok(
+  $$select nynsa.platform_admin_dashboard_summary()$$,
+  'P0001',
+  'administrator access required',
+  'business owners cannot access the administrator dashboard RPC'
+);
 
 select set_config(
   'request.jwt.claims',

@@ -32,6 +32,8 @@ Every attempt goes through the API. Public sign-up is disabled; accounts are pro
 
 Business owners and managers require verified MFA for protected business access. Their enrollment and recovery workflows remain separate from platform-administrator authentication. Platform administrators use password-only sign-in; their selected permanent setup password is not subject to forced-change onboarding, and MFA enrollment is not required to enter an administrator dashboard. Initial administrator setup remains invitation-only and protected by the server-side one-time setup code and database-enforced position availability. Setup collects and confirms the chosen username and password, displays the generated NYNSA ID once, and uses database-derived role and dashboard access checks.
 
+After successful administrator sign-in, the browser stores the server-issued tokens together with the administrator portal, database-derived position, and dashboard destination. On navigation or refresh, it restores that portal and validates the session through `/api/v1/me`; the endpoint must await the account lookup and forward the original Authorization header. A 401 ends the local session. A 403 reports insufficient access, while 500/503 and network failures preserve the saved session so a temporary backend problem does not force a new sign-in. The administrator dashboard RPC still checks the active session, account, and administrator role using the user's token.
+
 ## Every protected request
 
 1. The browser sends its access token, selected business, and selected branch.

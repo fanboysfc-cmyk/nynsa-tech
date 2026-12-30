@@ -8,6 +8,13 @@ const recoveredId = document.querySelector("#admin-recovered-id");
 const recoveredIdValue = document.querySelector("#admin-recovered-id-value");
 const recoveryLink = document.querySelector("#admin-recovery-link");
 const submitButton = form.querySelector('[type="submit"]');
+const administratorDestinations = {
+  CEO: "/admin/ceo",
+  CTO: "/admin/cto",
+  COO: "/admin/coo",
+  CFO: "/admin/cfo",
+  "Head of Marketing & Communications": "/admin/marketing",
+};
 
 async function syncAdministratorSetupLink() {
   const link = document.querySelector(".administrator-link[href='/admin-setup.html']");
@@ -86,14 +93,23 @@ form.addEventListener("submit", async (event) => {
     if (!body.access_token) {
       throw new Error("The server did not return a verified administrator session.");
     }
+    if (
+      body.portal !== "administrator"
+      || administratorDestinations[body.position] !== body.destination
+    ) {
+      throw new Error("The server did not return the correct administrator workspace.");
+    }
     clearExistingSession();
     sessionStorage.setItem("nynsa-access-token", body.access_token);
     if (body.refresh_token) {
       sessionStorage.setItem("nynsa-refresh-token", body.refresh_token);
     }
-    sessionStorage.setItem("nynsa-portal", "administrator");
+    sessionStorage.setItem("nynsa-portal", body.portal);
     sessionStorage.setItem("nynsa-position", body.position);
-    sessionStorage.setItem("nynsa-destination", body.destination || "/admin/overview");
+    sessionStorage.setItem("nynsa-destination", body.destination);
+    if (body.must_change_password) {
+      sessionStorage.setItem("nynsa-must-change-password", "true");
+    }
     window.location.assign("/");
   } catch (error) {
     showMessage(error.message);
