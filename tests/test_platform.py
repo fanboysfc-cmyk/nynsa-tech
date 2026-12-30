@@ -675,12 +675,14 @@ def test_admin_without_verified_factor_receives_only_a_restricted_setup_token(mo
 
     async def verify_token(token, client_ip=None):
         assert token == "setup-access"
+        verify_calls.append(token)
         return {"sub": user_id, "session_id": "test-session", "aal": "aal1"}
 
     async def no_factors(token, client_ip):
         return []
 
     events = []
+    verify_calls = []
 
     async def record_event(request, identifier, client_ip, result, action, **kwargs):
         events.append((result, action, kwargs))
@@ -705,6 +707,7 @@ def test_admin_without_verified_factor_receives_only_a_restricted_setup_token(mo
         "portal": "administrator",
         "position": "CTO",
     }
+    assert verify_calls == ["setup-access"]
     assert events[0][0:2] == ("REFUSED", "authentication.admin_mfa_enrollment_required")
 
 
