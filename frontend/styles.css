@@ -502,31 +502,6 @@ dialog .support-content { display: grid; gap: 16px; }
 .admin-intro p { color: #c0cac2; }
 .admin-id-line { overflow-wrap: anywhere; }
 
-.admin-sample-panel {
-  border-style: dashed;
-  border-color: var(--green);
-}
-
-.admin-sample-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 14px;
-}
-
-.admin-sample-heading h2 { margin: 0; }
-
-.sample-data-badge {
-  border: 1px solid var(--green);
-  border-radius: 999px;
-  color: var(--green);
-  padding: 4px 10px;
-  font-size: .78rem;
-  font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: .06em;
-}
-
 .admin-account-summary dl {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -603,10 +578,92 @@ dialog .support-content { display: grid; gap: 16px; }
 .admin-announcement h3 { margin: 0 0 8px; }
 .admin-announcement p { white-space: pre-wrap; overflow-wrap: anywhere; }
 
+.admin-auth-panel { background: var(--ivory); }
+.admin-auth-shell { max-width: none; padding: 28px clamp(20px, 4vw, 56px); }
+.admin-auth-shell .auth-content { max-width: 440px; }
+.admin-auth-shell .submit-button { min-height: 48px; }
+.admin-auth-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 22px;
+  margin-top: 28px;
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+  font-size: .9rem;
+}
+.admin-auth-secondary a { color: var(--muted); text-decoration: none; }
+.admin-auth-secondary a:hover { color: var(--text); text-decoration: underline; }
+
+.admin-record-form { display: grid; gap: 14px; max-width: 820px; }
+.admin-record-form label { display: grid; gap: 7px; font-weight: 750; }
+.admin-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 14px;
+}
+.admin-form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.admin-form-actions .submit-button { min-width: 170px; }
+.admin-audience-fieldset {
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px 14px;
+}
+.admin-audience-fieldset legend { padding: 0 6px; font-weight: 750; }
+.admin-audience-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.admin-checkbox-label { display: flex !important; align-items: center; gap: 9px !important; }
+.admin-checkbox-label input { width: 18px; min-height: 18px; }
+.admin-table-wrap { max-width: 100%; }
+.admin-service-status { border-left: 3px solid var(--green); padding-left: 12px; }
+.admin-record-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+.admin-record-table th, .admin-record-table td {
+  border-bottom: 1px solid var(--border);
+  padding: 12px 14px 12px 0;
+  vertical-align: top;
+}
+.admin-record-table th { font-size: .85rem; }
+.table-action {
+  min-height: 36px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.admin-notification-list { display: grid; }
+.admin-notification + .admin-notification { border-top: 1px solid var(--border); }
+.admin-notification { padding: 18px 0; }
+.admin-notification:first-child { padding-top: 0; }
+.admin-notification:last-child { padding-bottom: 0; }
+.admin-notification h3 { margin: 0 0 8px; }
+.admin-notification p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.admin-notification-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.admin-status {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  padding: 2px 9px;
+  font-size: .78rem;
+  text-transform: capitalize;
+}
+.admin-activity-list { display: grid; gap: 12px; margin: 0; padding-left: 20px; }
+.admin-activity-list li { padding-left: 4px; }
+.admin-activity-list span { display: block; color: var(--muted); font-size: .9rem; }
+
 @media (max-width: 900px) {
   .auth-layout { grid-template-columns: 42% 58%; }
   .brand-panel { padding: 32px 28px; }
   .auth-shell { padding-left: 32px; padding-right: 32px; }
+  .admin-auth-shell { padding-left: 28px; padding-right: 28px; }
   .brand-content h1 { font-size: 3rem; }
 }
 
@@ -617,6 +674,7 @@ dialog .support-content { display: grid; gap: 16px; }
   }
   .auth-panel { min-height: 100vh; }
   .auth-shell { min-height: 100vh; padding: 20px 16px 16px; }
+  .admin-auth-shell { min-height: 100vh; padding: 20px 16px 16px; }
   .auth-header { justify-content: space-between; }
   .auth-logo-mobile { display: flex; align-items: center; gap: 10px; }
   .auth-logo-mobile .brand-mark { width: 36px; height: 36px; }

@@ -21,11 +21,18 @@ The migration set includes:
 The additive `20261227160000_platform_admin_bootstrap_and_dashboards.sql`
 migration defines five unique administrator seats, their revenue allocations,
 private role dashboards, and owner-scoped Marketing announcement drafts. Its
-24-hour bootstrap timer starts when the migration is applied and is not extended
-by redeployment. The API and private `PLATFORM_ADMIN_BOOTSTRAP_SECRET` were
-ready before the migration was applied to the linked project on 2026-12-28 at
-19:44:45 UTC. The live bootstrap window closes at 2026-12-29 19:44:45 UTC.
-Redeployments do not reset this deadline.
+initial 24-hour bootstrap timer starts when the migration is applied and is not
+extended by ordinary redeployments. The API and private
+`PLATFORM_ADMIN_BOOTSTRAP_SECRET` were ready before the migration was applied to
+the linked project on 2026-12-28 at 19:44:45 UTC.
+
+The one-time `20261231102323_extend_platform_admin_bootstrap.sql` migration
+reopens the setup window for exactly 24 hours from its application time if fewer
+than five administrator seats are occupied. It leaves the bootstrap state
+unchanged when all five seats are filled. Ordinary redeployments do not reset
+this deadline; the API reports the current deadline. It was applied to the
+linked project at 2026-12-31 10:43:02.859 UTC, setting the current deadline to
+2027-01-01 10:43:02.859 UTC with three seats occupied.
 
 The 27-assertion pgTAP suite completed against the linked database through
 `supabase db query --linked --file`. The GitHub Actions workflow also passed

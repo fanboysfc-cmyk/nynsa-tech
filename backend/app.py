@@ -7,8 +7,10 @@ import ipaddress
 import logging
 import re
 import httpx
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from decimal import Decimal
 from typing import Literal
+from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -145,6 +147,23 @@ AdminPosition = Literal[
     "Head of Marketing & Communications",
 ]
 
+AdminDepartment = Literal["engineering", "operations", "marketing"]
+AdminWorkStatus = Literal["planned", "in_progress", "blocked", "completed", "cancelled"]
+AdminWorkPriority = Literal["low", "normal", "high", "urgent"]
+
+ADMIN_DEPARTMENT_POSITIONS = {
+    "engineering": "CTO",
+    "operations": "COO",
+    "marketing": "Head of Marketing & Communications",
+}
+ADMIN_POSITIONS = frozenset({
+    "CEO",
+    "CTO",
+    "COO",
+    "CFO",
+    "Head of Marketing & Communications",
+})
+
 
 class AdminBootstrapRequest(BaseModel):
     email: str = Field(min_length=3, max_length=254)
@@ -214,6 +233,123 @@ class AdminAnnouncementRequest(BaseModel):
         self.body = self.body.strip()
         if len(self.title) < 3 or len(self.body) < 10:
             raise ValueError("Announcement title or message is too short")
+        return self
+
+
+class AdminWorkItemRequest(BaseModel):
+    department: AdminDepartment
+    item_type: str = Field(min_length=3, max_length=32)
+    title: str = Field(min_length=3, max_length=160)
+    description: str = Field(default="", max_length=10000)
+    parent_id: UUID | None = None
+    status: AdminWorkStatus = "planned"
+    priority: AdminWorkPriority = "normal"
+    assignee: str | None = Field(default=None, max_length=120)
+    starts_at: date | None = None
+    due_at: date | None = None
+
+    @model_validator(mode="after")
+    def normalize_work_item(self):
+        allowed_types = {
+            "engineering": {"project", "task", "milestone", "issue", "resource"},
+            "operations": {"project", "task", "process", "issue"},
+            "marketing": {"campaign", "task", "calendar_event", "content_plan", "resource"},
+        }
+        self.item_type = self.item_type.strip().lower()
+        self.title = self.title.strip()
+        self.description = self.description.strip()
+        self.assignee = self.assignee.strip() if self.assignee else None
+        if self.item_type not in allowed_types[self.department]:
+            raise ValueError("The item type is not available for this department")
+        if len(self.title) < 3:
+            raise ValueError("Enter a valid title")
+        if self.starts_at and self.due_at and self.due_at < self.starts_at:
+            raise ValueError("The due date must not precede the start date")
+        return self
+
+
+class AdminFinancialRecordRequest(BaseModel):
+    record_type: Literal["revenue", "expenditure", "budget", "commitment"]
+    title: str = Field(min_length=3, max_length=160)
+    description: str = Field(default="", max_length=10000)
+    amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
+    currency: str = Field(min_length=3, max_length=3)
+    record_date: date
+    period_start: date | None = None
+    period_end: date | None = None
+    reference: str | None = Field(default=None, max_length=200)
+    status: Literal["planned", "recorded", "void"] = "recorded"
+
+    @model_validator(mode="after")
+    def normalize_financial_record(self):
+        self.title = self.title.strip()
+        self.description = self.description.strip()
+        self.currency = self.currency.strip().upper()
+        self.reference = self.reference.strip() if self.reference else None
+        if len(self.title) < 3 or not re.fullmatch(r"[A-Z]{3}", self.currency):
+            raise ValueError("Enter a valid title and three-letter currency code")
+        if self.period_start and self.period_end and self.period_end < self.period_start:
+            raise ValueError("The period end must not precede the period start")
+        return self
+
+
+class AdminCampaignMetricRequest(BaseModel):
+    campaign_id: UUID
+    metric_name: str = Field(min_length=2, max_length=100)
+    metric_value: Decimal = Field(ge=0, max_digits=16, decimal_places=4)
+    unit: str = Field(min_length=1, max_length=24)
+    measured_at: date
+    source: str = Field(min_length=3, max_length=200)
+
+    @model_validator(mode="after")
+    def normalize_campaign_metric(self):
+        self.metric_name = self.metric_name.strip()
+        self.unit = self.unit.strip()
+        self.source = self.source.strip()
+        if len(self.metric_name) < 2 or len(self.unit) < 1 or len(self.source) < 3:
+            raise ValueError("Enter a metric, unit, and source")
+        return self
+
+
+class AdminNotificationCreateRequest(BaseModel):
+    title: str = Field(min_length=3, max_length=160)
+    body: str = Field(min_length=10, max_length=10000)
+    audience_positions: list[AdminPosition] = Field(min_length=1, max_length=5)
+    status: Literal["draft", "published"] = "draft"
+
+    @model_validator(mode="after")
+    def normalize_notification(self):
+        self.title = self.title.strip()
+        self.body = self.body.strip()
+        self.audience_positions = list(dict.fromkeys(self.audience_positions))
+        if len(self.title) < 3 or len(self.body) < 10:
+            raise ValueError("Notification title or message is too short")
+        return self
+
+
+class AdminNotificationUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=3, max_length=160)
+    body: str | None = Field(default=None, min_length=10, max_length=10000)
+    audience_positions: list[AdminPosition] | None = Field(default=None, min_length=1, max_length=5)
+    status: Literal["draft", "published", "withdrawn"] | None = None
+
+    @model_validator(mode="after")
+    def normalize_notification_update(self):
+        if not self.model_fields_set:
+            raise ValueError("Provide at least one notification field")
+        for field in ("title", "body", "audience_positions", "status"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field.replace('_', ' ').capitalize()} cannot be empty")
+        if self.title is not None:
+            self.title = self.title.strip()
+            if len(self.title) < 3:
+                raise ValueError("Notification title is too short")
+        if self.body is not None:
+            self.body = self.body.strip()
+            if len(self.body) < 10:
+                raise ValueError("Notification message is too short")
+        if self.audience_positions is not None:
+            self.audience_positions = list(dict.fromkeys(self.audience_positions))
         return self
 
 
@@ -2059,6 +2195,46 @@ async def admin_bootstrap(payload: AdminBootstrapRequest, request: Request):
     }
 
 
+def administrator_repository_error(
+    error: RepositoryError,
+    denied_code: str,
+    unavailable_code: str,
+    message: str,
+) -> PlatformError:
+    if error.status_code == 401:
+        return PlatformError(401, "UNAUTHENTICATED", "Please sign in again.")
+    if error.status_code == 403:
+        return PlatformError(403, denied_code, message)
+    return PlatformError(503, unavailable_code, message)
+
+
+async def require_platform_admin(
+    repository: SupabasePlatformRepository,
+    user_id: str,
+    allowed_positions: set[str] | frozenset[str] | None = None,
+) -> str:
+    admin = await repository.get_platform_admin(user_id)
+    position = admin.get("position") if admin else None
+    if (
+        not admin
+        or not admin.get("is_active")
+        or position not in ADMIN_POSITIONS
+        or not await repository.is_platform_position(position)
+    ):
+        raise PlatformError(
+            403,
+            "ADMIN_ACCESS_DENIED",
+            "Administrator access is not available for this session.",
+        )
+    if allowed_positions is not None and position not in allowed_positions:
+        raise PlatformError(
+            403,
+            "ADMIN_ACCESS_DENIED",
+            "This operation is not available for your administrator position.",
+        )
+    return position
+
+
 @app.get("/api/v1/admin/dashboard")
 async def admin_dashboard(
     authorization: str = Header(default="", alias="Authorization"),
@@ -2229,9 +2405,10 @@ async def list_admin_announcements(
     except PlatformError:
         raise
     except RepositoryError as exc:
-        raise PlatformError(
-            403,
+        raise administrator_repository_error(
+            exc,
             "ADMIN_ANNOUNCEMENTS_DENIED",
+            "ADMIN_ANNOUNCEMENTS_UNAVAILABLE",
             "Announcements are not available for this session.",
         ) from exc
     except httpx.HTTPError as exc:
@@ -2272,9 +2449,10 @@ async def create_admin_announcement(
     except PlatformError:
         raise
     except RepositoryError as exc:
-        raise PlatformError(
-            403,
+        raise administrator_repository_error(
+            exc,
             "ADMIN_ANNOUNCEMENTS_DENIED",
+            "ADMIN_ANNOUNCEMENTS_UNAVAILABLE",
             "Announcements are not available for this session.",
         ) from exc
     except httpx.HTTPError as exc:
@@ -2282,6 +2460,395 @@ async def create_admin_announcement(
             503,
             "ADMIN_ANNOUNCEMENTS_UNAVAILABLE",
             "Announcements are unavailable.",
+        ) from exc
+
+
+@app.get("/api/v1/admin/audit")
+async def list_admin_audit(
+    authorization: str = Header(default="", alias="Authorization"),
+    user_id: str = Depends(identity_from_header),
+):
+    repository = platform_repository(authorization)
+    try:
+        await require_platform_admin(repository, user_id)
+        return {"events": await repository.list_platform_admin_audit()}
+    except PlatformError:
+        raise
+    except RepositoryError as exc:
+        raise administrator_repository_error(
+            exc,
+            "ADMIN_AUDIT_DENIED",
+            "ADMIN_AUDIT_UNAVAILABLE",
+            "Administrator activity is unavailable.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise PlatformError(
+            503, "ADMIN_AUDIT_UNAVAILABLE", "Administrator activity is unavailable."
+        ) from exc
+
+
+@app.get("/api/v1/admin/work-items")
+async def list_admin_work_items(
+    department: AdminDepartment | None = None,
+    authorization: str = Header(default="", alias="Authorization"),
+    user_id: str = Depends(identity_from_header),
+):
+    repository = platform_repository(authorization)
+    try:
+        await require_platform_admin(repository, user_id)
+        return {
+            "items": await repository.list_platform_admin_work_items(department),
+        }
+    except PlatformError:
+        raise
+    except RepositoryError as exc:
+        raise administrator_repository_error(
+            exc,
+            "ADMIN_WORK_ITEMS_DENIED",
+            "ADMIN_WORK_ITEMS_UNAVAILABLE",
+            "Work items are unavailable.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise PlatformError(
+            503, "ADMIN_WORK_ITEMS_UNAVAILABLE", "Work items are unavailable."
+        ) from exc
+
+
+@app.post("/api/v1/admin/work-items", status_code=201)
+async def create_admin_work_item(
+    payload: AdminWorkItemRequest,
+    authorization: str = Header(default="", alias="Authorization"),
+    user_id: str = Depends(identity_from_header),
+):
+    repository = platform_repository(authorization)
+    try:
+        position = await require_platform_admin(repository, user_id)
+        if position != ADMIN_DEPARTMENT_POSITIONS[payload.department]:
+            raise PlatformError(
+                403,
+                "ADMIN_WORK_ITEM_WRITE_DENIED",
+                "Only the responsible department administrator can create this record.",
+            )
+        item = await repository.create_platform_admin_work_item(
+            payload.model_dump(mode="json")
+        )
+        return {"item": item}
+    except PlatformError:
+        raise
+    except RepositoryError as exc:
+        raise administrator_repository_error(
+            exc,
+            "ADMIN_WORK_ITEM_WRITE_DENIED",
+            "ADMIN_WORK_ITEMS_UNAVAILABLE",
+            "The work item could not be saved.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise PlatformError(
+            503, "ADMIN_WORK_ITEMS_UNAVAILABLE", "The work item could not be saved."
+        ) from exc
+
+
+@app.patch("/api/v1/admin/work-items/{item_id}")
+async def update_admin_work_item(
+    item_id: UUID,
+    payload: AdminWorkItemRequest,
+    authorization: str = Header(default="", alias="Authorization"),
+    user_id: str = Depends(identity_from_header),
+):
+    repository = platform_repository(authorization)
+    try:
+        position = await require_platform_admin(repository, user_id)
+        if position != ADMIN_DEPARTMENT_POSITIONS[payload.department]:
+            raise PlatformError(
+                403,
+                "ADMIN_WORK_ITEM_WRITE_DENIED",
+                "Only the responsible department administrator can update this record.",
+            )
+        item = await repository.update_platform_admin_work_item(
+            str(item_id),
+            payload.model_dump(mode="json"),
+        )
+        return {"item": item}
+    except PlatformError:
+        raise
+    except RecordNotFound as exc:
+        raise PlatformError(404, "ADMIN_WORK_ITEM_NOT_FOUND", "Work item not found.") from exc
+    except RepositoryError as exc:
+        raise administrator_repository_error(
+            exc,
+            "ADMIN_WORK_ITEM_WRITE_DENIED",
+            "ADMIN_WORK_ITEMS_UNAVAILABLE",
+            "The work item could not be updated.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise PlatformError(
+            503, "ADMIN_WORK_ITEMS_UNAVAILABLE", "The work item could not be updated."
+        ) from exc
+
+
+@app.get("/api/v1/admin/campaign-metrics")
+async def list_admin_campaign_metrics(
+    authorization: str = Header(default="", alias="Authorization"),
+    user_id: str = Depends(identity_from_header),
+):
+    repository = platform_repository(authorization)
+    try:
+        await require_platform_admin(repository, user_id)
+        return {
+            "metrics": await repository.list_platform_admin_campaign_metrics(),
+        }
+    except PlatformError:
+        raise
+    except RepositoryError as exc:
+        raise administrator_repository_error(
+            exc,
+            "ADMIN_CAMPAIGN_METRICS_DENIED",
+            "ADMIN_CAMPAIGN_METRICS_UNAVAILABLE",
+            "Campaign metrics are unavailable.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise PlatformError(
+            503, "ADMIN_CAMPAIGN_METRICS_UNAVAILABLE", "Campaign metrics are unavailable."
+        ) from exc
+
+
+@app.post("/api/v1/admin/campaign-metrics", status_code=201)
+async def create_admin_campaign_metric(
+    payload: AdminCampaignMetricRequest,
+    authorization: str = Header(default="", alias="Authorization"),
+    user_id: str = Depends(identity_from_header),
+):
+    repository = platform_repository(authorization)
+    try:
+        await require_platform_admin(
+            repository,
+            user_id,
+            {"Head of Marketing & Communications"},
+        )
+        metric = await repository.create_platform_admin_campaign_metric(
+            payload.model_dump(mode="json")
+        )
+        return {"metric": metric}
+    except PlatformError:
+        raise
+    except RepositoryError as exc:
+        raise administrator_repository_error(
+            exc,
+            "ADMIN_CAMPAIGN_METRICS_DENIED",
+            "ADMIN_CAMPAIGN_METRICS_UNAVAILABLE",
+            "The campaign metric could not be saved.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise PlatformError(
+            503, "ADMIN_CAMPAIGN_METRICS_UNAVAILABLE", "The campaign metric could not be saved."
+        ) from exc
+
+
+@app.patch("/api/v1/admin/campaign-metrics/{metric_id}")
+async def update_admin_campaign_metric(
+    metric_id: UUID,
+    payload: AdminCampaignMetricRequest,
+    authorization: str = Header(default="", alias="Authorization"),
+    user_id: str = Depends(identity_from_header),
+):
+    repository = platform_repository(authorization)
+    try:
+        await require_platform_admin(
+            repository,
+            user_id,
+            {"Head of Marketing & Communications"},
+        )
+        metric = await repository.update_platform_admin_campaign_metric(
+            str(metric_id),
+            payload.model_dump(mode="json"),
+        )
+        return {"metric": metric}
+    except PlatformError:
+        raise
+    except RecordNotFound as exc:
+        raise PlatformError(404, "ADMIN_CAMPAIGN_METRIC_NOT_FOUND", "Campaign metric not found.") from exc
+    except RepositoryError as exc:
+        raise administrator_repository_error(
+            exc,
+            "ADMIN_CAMPAIGN_METRICS_DENIED",
+            "ADMIN_CAMPAIGN_METRICS_UNAVAILABLE",
+            "The campaign metric could not be updated.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise PlatformError(
+            503, "ADMIN_CAMPAIGN_METRICS_UNAVAILABLE", "The campaign metric could not be updated."
+        ) from exc
+
+
+@app.get("/api/v1/admin/financial-records")
+async def list_admin_financial_records(
+    authorization: str = Header(default="", alias="Authorization"),
+    user_id: str = Depends(identity_from_header),
+):
+    repository = platform_repository(authorization)
+    try:
+        await require_platform_admin(repository, user_id, {"CEO", "CFO"})
+        return {
+            "records": await repository.list_platform_admin_financial_records(),
+        }
+    except PlatformError:
+        raise
+    except RepositoryError as exc:
+        raise administrator_repository_error(
+            exc,
+            "ADMIN_FINANCIAL_RECORDS_DENIED",
+            "ADMIN_FINANCIAL_RECORDS_UNAVAILABLE",
+            "Financial records are unavailable.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise PlatformError(
+            503, "ADMIN_FINANCIAL_RECORDS_UNAVAILABLE", "Financial records are unavailable."
+        ) from exc
+
+
+@app.post("/api/v1/admin/financial-records", status_code=201)
+async def create_admin_financial_record(
+    payload: AdminFinancialRecordRequest,
+    authorization: str = Header(default="", alias="Authorization"),
+    user_id: str = Depends(identity_from_header),
+):
+    repository = platform_repository(authorization)
+    try:
+        await require_platform_admin(repository, user_id, {"CFO"})
+        record = await repository.create_platform_admin_financial_record(
+            payload.model_dump(mode="json")
+        )
+        return {"record": record}
+    except PlatformError:
+        raise
+    except RepositoryError as exc:
+        raise administrator_repository_error(
+            exc,
+            "ADMIN_FINANCIAL_RECORDS_DENIED",
+            "ADMIN_FINANCIAL_RECORDS_UNAVAILABLE",
+            "The financial record could not be saved.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise PlatformError(
+            503, "ADMIN_FINANCIAL_RECORDS_UNAVAILABLE", "The financial record could not be saved."
+        ) from exc
+
+
+@app.patch("/api/v1/admin/financial-records/{record_id}")
+async def update_admin_financial_record(
+    record_id: UUID,
+    payload: AdminFinancialRecordRequest,
+    authorization: str = Header(default="", alias="Authorization"),
+    user_id: str = Depends(identity_from_header),
+):
+    repository = platform_repository(authorization)
+    try:
+        await require_platform_admin(repository, user_id, {"CFO"})
+        record = await repository.update_platform_admin_financial_record(
+            str(record_id),
+            payload.model_dump(mode="json"),
+        )
+        return {"record": record}
+    except PlatformError:
+        raise
+    except RecordNotFound as exc:
+        raise PlatformError(404, "ADMIN_FINANCIAL_RECORD_NOT_FOUND", "Financial record not found.") from exc
+    except RepositoryError as exc:
+        raise administrator_repository_error(
+            exc,
+            "ADMIN_FINANCIAL_RECORDS_DENIED",
+            "ADMIN_FINANCIAL_RECORDS_UNAVAILABLE",
+            "The financial record could not be updated.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise PlatformError(
+            503, "ADMIN_FINANCIAL_RECORDS_UNAVAILABLE", "The financial record could not be updated."
+        ) from exc
+
+
+@app.get("/api/v1/admin/notifications")
+async def list_admin_notifications(
+    authorization: str = Header(default="", alias="Authorization"),
+    user_id: str = Depends(identity_from_header),
+):
+    repository = platform_repository(authorization)
+    try:
+        await require_platform_admin(repository, user_id)
+        return {
+            "notifications": await repository.list_platform_admin_notifications(),
+        }
+    except PlatformError:
+        raise
+    except RepositoryError as exc:
+        raise administrator_repository_error(
+            exc,
+            "ADMIN_NOTIFICATIONS_DENIED",
+            "ADMIN_NOTIFICATIONS_UNAVAILABLE",
+            "Notifications are unavailable.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise PlatformError(
+            503, "ADMIN_NOTIFICATIONS_UNAVAILABLE", "Notifications are unavailable."
+        ) from exc
+
+
+@app.post("/api/v1/admin/notifications", status_code=201)
+async def create_admin_notification(
+    payload: AdminNotificationCreateRequest,
+    authorization: str = Header(default="", alias="Authorization"),
+    user_id: str = Depends(identity_from_header),
+):
+    repository = platform_repository(authorization)
+    try:
+        await require_platform_admin(repository, user_id, {"CEO"})
+        notification = await repository.create_platform_admin_notification(
+            payload.model_dump(mode="json")
+        )
+        return {"notification": notification}
+    except PlatformError:
+        raise
+    except RepositoryError as exc:
+        raise administrator_repository_error(
+            exc,
+            "ADMIN_NOTIFICATIONS_DENIED",
+            "ADMIN_NOTIFICATIONS_UNAVAILABLE",
+            "The notification could not be saved.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise PlatformError(
+            503, "ADMIN_NOTIFICATIONS_UNAVAILABLE", "The notification could not be saved."
+        ) from exc
+
+
+@app.patch("/api/v1/admin/notifications/{notification_id}")
+async def update_admin_notification(
+    notification_id: UUID,
+    payload: AdminNotificationUpdateRequest,
+    authorization: str = Header(default="", alias="Authorization"),
+    user_id: str = Depends(identity_from_header),
+):
+    repository = platform_repository(authorization)
+    try:
+        await require_platform_admin(repository, user_id, {"CEO"})
+        notification = await repository.update_platform_admin_notification(
+            str(notification_id),
+            payload.model_dump(mode="json", exclude_unset=True),
+        )
+        return {"notification": notification}
+    except PlatformError:
+        raise
+    except RecordNotFound as exc:
+        raise PlatformError(404, "ADMIN_NOTIFICATION_NOT_FOUND", "Notification not found.") from exc
+    except RepositoryError as exc:
+        raise administrator_repository_error(
+            exc,
+            "ADMIN_NOTIFICATIONS_DENIED",
+            "ADMIN_NOTIFICATIONS_UNAVAILABLE",
+            "The notification could not be updated.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise PlatformError(
+            503, "ADMIN_NOTIFICATIONS_UNAVAILABLE", "The notification could not be updated."
         ) from exc
 
 

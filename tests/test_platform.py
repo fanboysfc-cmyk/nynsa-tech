@@ -2135,7 +2135,17 @@ def test_admin_account_settings_contract_and_five_position_setup_gate():
     stylesheet = Path("frontend/styles.css").read_text(encoding="utf-8")
 
     assert "Your NYNSA ID:" in javascript
-    assert "Illustrative mockup only." in javascript
+    assert "ADMIN_DASHBOARD_PREVIEWS" not in javascript
+    assert "Illustrative mockup only." not in javascript
+    assert "GHS 186,400" not in javascript
+    for route in (
+        "/api/v1/admin/work-items",
+        "/api/v1/admin/campaign-metrics",
+        "/api/v1/admin/financial-records",
+        "/api/v1/admin/notifications",
+        "/api/v1/admin/audit",
+    ):
+        assert route in javascript
     for position in ("CEO:", "CTO:", "COO:", "CFO:", '"Head of Marketing & Communications":'):
         assert position in javascript
     assert 'id="admin-profile-form"' in javascript
@@ -2152,5 +2162,238 @@ def test_admin_account_settings_contract_and_five_position_setup_gate():
     assert 'sessionStorage.setItem("nynsa-position", state.position)' in javascript
     assert "sessionStorage.clear()" not in javascript
     assert 'window.location.replace("/admin-login.html?setup=complete")' in admin_setup
-    assert ".admin-sample-panel" in stylesheet
+    assert ".admin-record-form" in stylesheet
+    assert "admin-auth-secondary" in Path("frontend/admin-login.html").read_text(encoding="utf-8")
     assert ".admin-account-form" in stylesheet
+
+
+def test_admin_work_item_creation_is_bound_to_database_position(monkeypatch):
+    user_id = "20000000-0000-0000-0000-000000000041"
+    _configure_admin_bootstrap(monkeypatch)
+    monkeypatch.setattr(settings, "app_env", "development")
+    writes = []
+
+    class FakeRepository:
+        async def get_platform_admin(self, subject):
+            assert subject == user_id
+            return {"is_active": True, "position": "CTO"}
+
+        async def is_platform_position(self, position):
+            return position == "CTO"
+
+        async def create_platform_admin_work_item(self, payload):
+            writes.append(payload)
+            return {"id": "30000000-0000-0000-0000-000000000001", **payload}
+
+    monkeypatch.setattr(
+        platform_app,
+        "platform_repository",
+        lambda authorization: FakeRepository(),
+    )
+    platform_app.app.dependency_overrides[platform_app.identity_from_header] = lambda: user_id
+    try:
+        response = client.post(
+            "/api/v1/admin/work-items",
+            json={
+                "department": "engineering",
+                "item_type": " Milestone ",
+                "title": "  API release  ",
+                "description": "  Finish the API release. ",
+                "parent_id": "30000000-0000-0000-0000-000000000002",
+                "starts_at": "2026-12-30",
+                "due_at": "2026-12-31",
+            },
+        )
+        denied = client.post(
+            "/api/v1/admin/work-items",
+            json={
+                "department": "operations",
+                "item_type": "task",
+                "title": "Unauthorized assignment",
+            },
+        )
+    finally:
+        platform_app.app.dependency_overrides.pop(platform_app.identity_from_header, None)
+
+    assert response.status_code == 201
+    assert response.json()["item"]["item_type"] == "milestone"
+    assert response.json()["item"]["title"] == "API release"
+    assert writes[0]["parent_id"] == "30000000-0000-0000-0000-000000000002"
+    assert denied.status_code == 403
+    assert len(writes) == 1
+
+
+def test_admin_financial_records_are_cfo_writable_and_not_open_to_other_roles(monkeypatch):
+    user_id = "20000000-0000-0000-0000-000000000042"
+    _configure_admin_bootstrap(monkeypatch)
+    monkeypatch.setattr(settings, "app_env", "development")
+    role = {"position": "CFO"}
+    writes = []
+
+    class FakeRepository:
+        async def get_platform_admin(self, subject):
+            return {"is_active": True, "position": role["position"]}
+
+        async def is_platform_position(self, position):
+            return position == role["position"]
+
+        async def create_platform_admin_financial_record(self, payload):
+            writes.append(payload)
+            return {"id": "30000000-0000-0000-0000-000000000003", **payload}
+
+        async def list_platform_admin_financial_records(self):
+            return []
+
+    monkeypatch.setattr(
+        platform_app,
+        "platform_repository",
+        lambda authorization: FakeRepository(),
+    )
+    platform_app.app.dependency_overrides[platform_app.identity_from_header] = lambda: user_id
+    try:
+        created = client.post(
+            "/api/v1/admin/financial-records",
+            json={
+                "record_type": "expenditure",
+                "title": "Hosting renewal",
+                "amount": "1250.00",
+                "currency": "ghs",
+                "record_date": "2026-12-30",
+            },
+        )
+        role["position"] = "CTO"
+        denied = client.get("/api/v1/admin/financial-records")
+    finally:
+        platform_app.app.dependency_overrides.pop(platform_app.identity_from_header, None)
+
+    assert created.status_code == 201
+    assert created.json()["record"]["currency"] == "GHS"
+    assert writes[0]["amount"] == "1250.00"
+    assert denied.status_code == 403
+
+
+def test_admin_notifications_require_ceo_and_validate_audience(monkeypatch):
+    user_id = "20000000-0000-0000-0000-000000000043"
+    _configure_admin_bootstrap(monkeypatch)
+    monkeypatch.setattr(settings, "app_env", "development")
+    role = {"position": "CEO"}
+    writes = []
+
+    class FakeRepository:
+        async def get_platform_admin(self, subject):
+            return {"is_active": True, "position": role["position"]}
+
+        async def is_platform_position(self, position):
+            return position == role["position"]
+
+        async def create_platform_admin_notification(self, payload):
+            writes.append(payload)
+            return {"id": "30000000-0000-0000-0000-000000000004", **payload}
+
+    monkeypatch.setattr(
+        platform_app,
+        "platform_repository",
+        lambda authorization: FakeRepository(),
+    )
+    platform_app.app.dependency_overrides[platform_app.identity_from_header] = lambda: user_id
+    try:
+        created = client.post(
+            "/api/v1/admin/notifications",
+            json={
+                "title": "Release notice",
+                "body": "The new release is now available.",
+                "audience_positions": ["CTO", "CTO", "COO"],
+                "status": "published",
+            },
+        )
+        role["position"] = "CTO"
+        denied = client.post(
+            "/api/v1/admin/notifications",
+            json={
+                "title": "Unauthorized notice",
+                "body": "This should not be accepted.",
+                "audience_positions": ["CEO"],
+            },
+        )
+    finally:
+        platform_app.app.dependency_overrides.pop(platform_app.identity_from_header, None)
+
+    assert created.status_code == 201
+    assert writes[0]["audience_positions"] == ["CTO", "COO"]
+    assert denied.status_code == 403
+    assert len(writes) == 1
+
+
+def test_campaign_metrics_are_written_only_by_marketing(monkeypatch):
+    user_id = "20000000-0000-0000-0000-000000000044"
+    _configure_admin_bootstrap(monkeypatch)
+    monkeypatch.setattr(settings, "app_env", "development")
+    role = {"position": "Head of Marketing & Communications"}
+    writes = []
+
+    class FakeRepository:
+        async def get_platform_admin(self, subject):
+            return {"is_active": True, "position": role["position"]}
+
+        async def is_platform_position(self, position):
+            return position == role["position"]
+
+        async def create_platform_admin_campaign_metric(self, payload):
+            writes.append(payload)
+            return {"id": "30000000-0000-0000-0000-000000000005", **payload}
+
+    monkeypatch.setattr(
+        platform_app,
+        "platform_repository",
+        lambda authorization: FakeRepository(),
+    )
+    platform_app.app.dependency_overrides[platform_app.identity_from_header] = lambda: user_id
+    try:
+        created = client.post(
+            "/api/v1/admin/campaign-metrics",
+            json={
+                "campaign_id": "30000000-0000-0000-0000-000000000003",
+                "metric_name": " Reach ",
+                "metric_value": "1200",
+                "unit": " people ",
+                "measured_at": "2026-12-30",
+                "source": " Verified report ",
+            },
+        )
+        role["position"] = "CTO"
+        denied = client.post(
+            "/api/v1/admin/campaign-metrics",
+            json={
+                "campaign_id": "30000000-0000-0000-0000-000000000003",
+                "metric_name": "Reach",
+                "metric_value": "10",
+                "unit": "people",
+                "measured_at": "2026-12-30",
+                "source": "Unauthorized report",
+            },
+        )
+    finally:
+        platform_app.app.dependency_overrides.pop(platform_app.identity_from_header, None)
+
+    assert created.status_code == 201
+    assert created.json()["metric"]["metric_name"] == "Reach"
+    assert writes[0]["metric_value"] == "1200"
+    assert denied.status_code == 403
+    assert len(writes) == 1
+
+
+def test_admin_work_item_model_rejects_cross_department_types_and_invalid_dates():
+    with pytest.raises(ValidationError):
+        platform_app.AdminWorkItemRequest(
+            department="engineering",
+            item_type="campaign",
+            title="Campaign item",
+        )
+    with pytest.raises(ValidationError):
+        platform_app.AdminWorkItemRequest(
+            department="operations",
+            item_type="task",
+            title="Invalid dates",
+            starts_at="2026-12-31",
+            due_at="2026-12-30",
+        )

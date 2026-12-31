@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/assets/styles.css">
 </head>
 <body>
-  <main class="auth-layout">
+  <main class="auth-layout admin-auth-layout">
     <section class="brand-panel" aria-label="NYNSA TECH">
       <a class="brand" href="/" aria-label="NYNSA TECH home">
         <span class="brand-mark" aria-hidden="true">N</span>
@@ -23,8 +23,8 @@
       <div class="brand-footer">NYNSA TECH platform administration.</div>
     </section>
 
-    <section class="auth-panel" aria-labelledby="admin-auth-heading">
-      <div class="auth-shell">
+    <section class="auth-panel admin-auth-panel" aria-labelledby="admin-auth-heading">
+      <div class="auth-shell admin-auth-shell">
         <header class="auth-header">
           <div class="auth-logo-mobile">
             <span class="brand-mark" aria-hidden="true">N</span>
@@ -84,8 +84,10 @@
           <div class="form-actions">
             <button class="text-button" id="admin-recovery-link" type="button">Forgot NYNSA ID or password?</button>
           </div>
-          <a class="administrator-link" href="/">Business sign in</a>
-          <a class="administrator-link" href="/admin-setup.html">Invited? Complete administrator setup</a>
+          <nav class="admin-auth-secondary" aria-label="Other sign-in options">
+            <a href="/">Business sign in</a>
+            <a href="/admin-setup.html">Invited administrator setup</a>
+          </nav>
         </div>
         <footer class="auth-footer">
           <span>© 2026 NYNSA TECH</span>

@@ -235,6 +235,21 @@ async function showWorkspace(destination = "/business/overview") {
     button.hidden = isAdministrator;
   });
   document.querySelector('[data-view="account"]').hidden = false;
+  $("#admin-engineering-nav").hidden = !(
+    isAdministrator && state.position === "CTO"
+  );
+  $("#admin-operations-nav").hidden = !(
+    isAdministrator && state.position === "COO"
+  );
+  $("#admin-marketing-nav").hidden = !(
+    isAdministrator && state.position === "Head of Marketing & Communications"
+  );
+  $("#admin-finance-nav").hidden = !(
+    isAdministrator && ["CEO", "CFO"].includes(state.position)
+  );
+  $("#admin-notifications-nav").hidden = !(
+    isAdministrator && state.position === "CEO"
+  );
   $("#admin-communications-nav").hidden = !(
     isAdministrator && state.position === "Head of Marketing & Communications"
   );
@@ -262,20 +277,34 @@ async function renderWorkspaceView(view) {
     notifications: "Notifications",
     account: "Account",
     communications: "Communications",
+    engineering: "Engineering",
+    operations: "Operations",
+    marketing: "Marketing",
+    finance: "Finance",
+    "admin-notifications": "Company notices",
   };
   const content = $("#workspace-content");
   if (state.portal === "administrator") {
     const adminView = view === "account"
       ? "account"
-      : view === "communications"
-      && state.position === "Head of Marketing & Communications"
-      ? "communications"
-      : "overview";
+      : view === "communications" && state.position === "Head of Marketing & Communications"
+        ? "communications"
+        : view === "engineering" && state.position === "CTO"
+          ? "engineering"
+          : view === "operations" && state.position === "COO"
+            ? "operations"
+            : view === "marketing" && state.position === "Head of Marketing & Communications"
+              ? "marketing"
+              : view === "finance" && ["CEO", "CFO"].includes(state.position)
+                ? "finance"
+                : view === "admin-notifications" && state.position === "CEO"
+                  ? "admin-notifications"
+                  : "overview";
     $("#workspace-title").textContent = adminView === "account"
       ? "Account settings"
-      : adminView === "communications"
-        ? "Communications"
-        : `${state.position} dashboard`;
+      : adminView === "overview"
+        ? `${state.position} dashboard`
+        : titles[adminView] || `${state.position} dashboard`;
     content.innerHTML = '<section class="panel"><p>Loading administrator data…</p></section>';
     try {
       await renderAdminWorkspaceView(adminView);
@@ -385,7 +414,8 @@ const ADMIN_DASHBOARD_DETAILS = {
     ],
   },
   CTO: {
-    description: "Technical security activity for the platform.",
+    department: "engineering",
+    description: "Engineering delivery, platform security, and technical work.",
     heading: "Authentication activity · last 24 hours",
     metrics: [
       ["Successful sign-ins", "sign_in_successes_24h"],
@@ -393,6 +423,7 @@ const ADMIN_DASHBOARD_DETAILS = {
     ],
   },
   COO: {
+    department: "operations",
     description: "Business onboarding and operational throughput.",
     heading: "Business applications",
     metrics: [
@@ -404,6 +435,7 @@ const ADMIN_DASHBOARD_DETAILS = {
     ],
   },
   CFO: {
+    department: "finance",
     description: "Subscription activity and recorded invoice collections.",
     heading: "Billing activity",
     metrics: [
@@ -413,58 +445,34 @@ const ADMIN_DASHBOARD_DETAILS = {
     ],
   },
   "Head of Marketing & Communications": {
+    department: "marketing",
     description: "Communications planning and your revenue allocation.",
     heading: "Communications planning",
     metrics: [["Draft announcements", "announcements_drafts"]],
   },
 };
 
-const ADMIN_DASHBOARD_PREVIEWS = {
-  CEO: {
-    heading: "Executive snapshot",
-    metrics: [
-      ["Businesses in portfolio", "128"],
-      ["Active businesses", "116"],
-      ["Quarterly growth", "12.8%"],
-      ["Open strategic decisions", "7"],
-    ],
-  },
-  CTO: {
-    heading: "Technology operations",
-    metrics: [
-      ["Successful sign-ins · 24h", "4,820"],
-      ["Failed sign-ins · 24h", "67"],
-      ["MFA coverage", "98.6%"],
-      ["Open security alerts", "2"],
-    ],
-  },
-  COO: {
-    heading: "Operations snapshot",
-    metrics: [
-      ["Applications submitted", "38"],
-      ["Under review", "12"],
-      ["Approved this month", "21"],
-      ["Average review time", "1.8 days"],
-    ],
-  },
-  CFO: {
-    heading: "Finance snapshot",
-    metrics: [
-      ["Active subscriptions", "1,248"],
-      ["Successful invoices", "1,190"],
-      ["Pending invoices", "58"],
-      ["Sample monthly collections", "GHS 186,400"],
-    ],
-  },
-  "Head of Marketing & Communications": {
-    heading: "Communications snapshot",
-    metrics: [
-      ["Campaigns scheduled", "4"],
-      ["Announcement drafts", "7"],
-      ["Sample audience reach", "38,400"],
-      ["Sample engagement rate", "6.8%"],
-    ],
-  },
+const ADMIN_WORK_ITEM_TYPES = {
+  engineering: [
+    ["project", "Project"],
+    ["task", "Task"],
+    ["milestone", "Milestone"],
+    ["issue", "Technical issue"],
+    ["resource", "Documentation or resource"],
+  ],
+  operations: [
+    ["project", "Project"],
+    ["task", "Task"],
+    ["process", "Business process"],
+    ["issue", "Operational issue"],
+  ],
+  marketing: [
+    ["campaign", "Campaign"],
+    ["task", "Task"],
+    ["calendar_event", "Communications calendar item"],
+    ["content_plan", "Content plan"],
+    ["resource", "Brand resource"],
+  ],
 };
 
 function formatAdminCount(value) {
@@ -493,6 +501,14 @@ function formatAdminDate(value) {
     }).format(date);
 }
 
+function formatAdminCalendarDate(value) {
+  if (!value) return "Not set";
+  const date = new Date(`${value}T00:00:00`);
+  return Number.isNaN(date.valueOf())
+    ? "Date unavailable"
+    : new Intl.DateTimeFormat(undefined, {dateStyle: "medium"}).format(date);
+}
+
 async function renderAdminWorkspaceView(view) {
   const dashboard = await api("/api/v1/admin/dashboard");
   if (dashboard.position !== state.position) {
@@ -506,10 +522,28 @@ async function renderAdminWorkspaceView(view) {
     await renderAdminCommunications(dashboard);
     return;
   }
+  if (view === "engineering" || view === "operations" || view === "marketing") {
+    const items = await renderAdminWorkItems(dashboard, view);
+    if (view === "marketing") {
+      await renderAdminCampaignMetrics(dashboard, items);
+    }
+    return;
+  }
+  if (view === "finance") {
+    await renderAdminFinancialRecords(dashboard);
+    return;
+  }
+  if (view === "admin-notifications") {
+    await renderAdminNotifications(dashboard);
+    return;
+  }
 
   const details = ADMIN_DASHBOARD_DETAILS[dashboard.position];
-  const preview = ADMIN_DASHBOARD_PREVIEWS[dashboard.position];
   if (!details) throw new Error("This administrator dashboard is not configured.");
+  await renderAdminOverview(dashboard, details);
+}
+
+async function renderAdminOverview(dashboard, details) {
   const share = Number(dashboard.revenue_share_bps);
   const revenueRows = (dashboard.revenue || []).map((item) => `
     <tr>
@@ -522,9 +556,58 @@ async function renderAdminWorkspaceView(view) {
   const metrics = details.metrics.map(([label, key]) => `
     <div><dt>${escapeHtml(label)}</dt><dd>${formatAdminCount(dashboard.metrics?.[key])}</dd></div>
   `).join("");
-  const previewMetrics = (preview?.metrics || []).map(([label, value]) => `
-    <div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>
-  `).join("");
+  const [workItems, notifications, audit] = await Promise.all([
+    api("/api/v1/admin/work-items"),
+    api("/api/v1/admin/notifications"),
+    api("/api/v1/admin/audit"),
+  ]);
+  const departmentSummary = ["engineering", "operations", "marketing"].map((department) => {
+    const items = (workItems.items || []).filter((item) => item.department === department);
+    const active = items.filter((item) => !["completed", "cancelled"].includes(item.status)).length;
+    const completed = items.filter((item) => item.status === "completed").length;
+    const label = department[0].toUpperCase() + department.slice(1);
+    return `
+      <div><dt>${escapeHtml(label)} active work</dt><dd>${formatAdminCount(active)}</dd></div>
+      <div><dt>${escapeHtml(label)} completed / total</dt><dd>${formatAdminCount(completed)} / ${formatAdminCount(items.length)}</dd></div>
+    `;
+  }).join("");
+  const visibleNotifications = (notifications.notifications || [])
+    .filter((item) => item.status === "published")
+    .slice(0, 5);
+  const notificationContent = visibleNotifications.length
+    ? visibleNotifications.map((item) => `
+      <article class="admin-notification">
+        <h3>${escapeHtml(item.title)}</h3>
+        <p>${escapeHtml(item.body)}</p>
+        <p class="form-help">Published ${escapeHtml(formatAdminDate(item.published_at))}</p>
+      </article>
+    `).join("")
+    : "<p>No published company notices are available for this account.</p>";
+  const auditContent = (audit.events || []).slice(0, 8);
+  const activityContent = auditContent.length
+    ? `<ul class="admin-activity-list">${auditContent.map((event) => `
+        <li>
+          <strong>${escapeHtml(event.actor_display_name)} · ${escapeHtml(event.actor_position)}</strong>
+          <span>${escapeHtml(event.operation)} ${escapeHtml(event.resource_type.replaceAll("_", " "))}</span>
+          <span>${escapeHtml(formatAdminDate(event.created_at))}</span>
+        </li>
+      `).join("")}</ul>`
+    : "<p>No administrator activity has been recorded yet.</p>";
+  const currentProjects = (workItems.items || [])
+    .filter((item) =>
+      ["project", "campaign"].includes(item.item_type)
+      && !["completed", "cancelled"].includes(item.status)
+    )
+    .slice(0, 10);
+  const projectContent = currentProjects.length
+    ? `<ul class="admin-activity-list">${currentProjects.map((item) => `
+        <li>
+          <strong>${escapeHtml(item.title)}</strong>
+          <span>${escapeHtml(item.department)} · ${escapeHtml(item.status.replaceAll("_", " "))}</span>
+          <span>Due ${escapeHtml(formatAdminCalendarDate(item.due_at))}</span>
+        </li>
+      `).join("")}</ul>`
+    : "<p>No current projects or campaigns have been recorded.</p>";
 
   $("#workspace-content").innerHTML = `
     <section class="panel admin-intro">
@@ -532,12 +615,12 @@ async function renderAdminWorkspaceView(view) {
       <p>${escapeHtml(details.description)}</p>
       <p class="admin-id-line">Your NYNSA ID: <strong>${escapeHtml(dashboard.nynsa_id || "Unavailable")}</strong></p>
       <dl class="admin-highlight">
-        <div><dt>Your allocation</dt><dd>${Number.isFinite(share) ? (share / 100).toFixed(2) : "—"}%</dd></div>
-        <div><dt>Unallocated company share</dt><dd>${formatAdminCount(dashboard.company_retained_bps / 100)}%</dd></div>
+        <div><dt>Revenue-sharing entitlement · not equity</dt><dd>${Number.isFinite(share) ? (share / 100).toFixed(2) : "—"}%</dd></div>
+        <div><dt>Unallocated revenue share</dt><dd>${formatAdminCount(dashboard.company_retained_bps / 100)}%</dd></div>
       </dl>
     </section>
     <section class="panel">
-      <h2>Revenue allocation</h2>
+      <h2>Recorded subscription revenue allocation</h2>
       <p>${escapeHtml(dashboard.revenue_basis)}</p>
       ${revenueRows
         ? `<div class="admin-table-wrap"><table class="admin-revenue-table">
@@ -551,15 +634,541 @@ async function renderAdminWorkspaceView(view) {
       <h2>${escapeHtml(details.heading)}</h2>
       <dl class="admin-metrics">${metrics}</dl>
     </section>
-    <section class="panel admin-sample-panel">
-      <div class="admin-sample-heading">
-        <h2>${escapeHtml(preview?.heading || "Role dashboard preview")}</h2>
-        <span class="sample-data-badge">Sample data</span>
-      </div>
-      <p>Illustrative mockup only. These figures are not live company, security, or financial records.</p>
-      <dl class="admin-metrics">${previewMetrics}</dl>
+    ${dashboard.position === "CEO" ? `
+      <section class="panel">
+        <h2>Department work overview</h2>
+        <dl class="admin-metrics">${departmentSummary}</dl>
+      </section>
+      <section class="panel">
+        <h2>Current projects and campaigns</h2>
+        ${projectContent}
+      </section>
+      <section class="panel">
+        <h2>Company ownership</h2>
+        <p>No verified equity or shareholder ledger exists in the current database. The revenue-sharing percentages above are separate from legal ownership and must not be treated as equity.</p>
+      </section>
+    ` : ""}
+    <section class="panel">
+      <h2>Company notices</h2>
+      <div class="admin-notification-list">${notificationContent}</div>
+    </section>
+    <section class="panel">
+      <h2>Recent administrator activity</h2>
+      ${activityContent}
     </section>
   `;
+}
+
+async function renderAdminWorkItems(dashboard, department) {
+  const canManage = state.position === ({
+    engineering: "CTO",
+    operations: "COO",
+    marketing: "Head of Marketing & Communications",
+  })[department];
+  const data = await api(`/api/v1/admin/work-items?department=${encodeURIComponent(department)}`);
+  const items = data.items || [];
+  const readiness = department === "engineering"
+    ? await api("/api/v1/ready")
+    : null;
+  const itemMap = new Map(items.map((item) => [item.id, item]));
+  const parentTypes = {
+    engineering: new Set(["project"]),
+    operations: new Set(["project", "process"]),
+    marketing: new Set(["campaign"]),
+  }[department];
+  const parentOptions = items
+    .filter((item) => parentTypes.has(item.item_type))
+    .map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.title)}</option>`)
+    .join("");
+  const itemRows = items.length
+    ? items.map((item) => `
+      <tr>
+        <th scope="row">${escapeHtml(item.title)}</th>
+        <td>${escapeHtml(item.item_type.replaceAll("_", " "))}</td>
+        <td>${escapeHtml(item.status.replaceAll("_", " "))}</td>
+        <td>${escapeHtml(item.priority)}</td>
+        <td>${escapeHtml(item.assignee || "Unassigned")}</td>
+        <td>${escapeHtml(formatAdminCalendarDate(item.due_at))}</td>
+        ${canManage ? `<td><button class="table-action" type="button" data-edit-work-item="${escapeHtml(item.id)}">Edit</button></td>` : ""}
+      </tr>
+    `).join("")
+    : `<tr><td colspan="${canManage ? 7 : 6}">No ${escapeHtml(department)} records have been added.</td></tr>`;
+  const typeOptions = ADMIN_WORK_ITEM_TYPES[department].map(([value, label]) =>
+    `<option value="${value}">${escapeHtml(label)}</option>`
+  ).join("");
+
+  $("#workspace-content").innerHTML = `
+    <section class="panel admin-intro">
+      <h2>${escapeHtml(dashboard.display_name || dashboard.position)}</h2>
+      <p>${escapeHtml(ADMIN_DASHBOARD_DETAILS[dashboard.position].description)}</p>
+      <p class="admin-id-line">Your NYNSA ID: <strong>${escapeHtml(dashboard.nynsa_id || "Unavailable")}</strong></p>
+    </section>
+    ${canManage ? `
+      <section class="panel">
+        <h2>Record ${escapeHtml(department)} work</h2>
+        <form class="admin-record-form" id="admin-work-item-form">
+          <input type="hidden" name="record_id">
+          <label>Type<select name="item_type" required>${typeOptions}</select></label>
+          <label>Title<input name="title" required minlength="3" maxlength="160"></label>
+          <label>Description<textarea name="description" maxlength="10000"></textarea></label>
+          <div class="admin-form-grid">
+            <label>Parent project/process/campaign<select name="parent_id">
+              <option value="">None</option>${parentOptions}
+            </select></label>
+            <label>Status<select name="status" required>
+              <option value="planned">Planned</option>
+              <option value="in_progress">In progress</option>
+              <option value="blocked">Blocked</option>
+              <option value="completed">Completed</option>
+              <option value="cancelled">Cancelled</option>
+            </select></label>
+            <label>Priority<select name="priority" required>
+              <option value="low">Low</option><option value="normal" selected>Normal</option>
+              <option value="high">High</option><option value="urgent">Urgent</option>
+            </select></label>
+            <label>Assignee<input name="assignee" maxlength="120"></label>
+            <label>Start date<input name="starts_at" type="date"></label>
+            <label>Due date<input name="due_at" type="date"></label>
+          </div>
+          <div class="admin-form-actions">
+            <button class="submit-button" type="submit">Save record</button>
+            <button class="back-button" type="button" data-cancel-record-edit hidden>Cancel edit</button>
+          </div>
+        </form>
+      </section>
+    ` : ""}
+    <section class="panel">
+      <h2>${escapeHtml(department[0].toUpperCase() + department.slice(1))} records</h2>
+      ${readiness ? `
+        <p class="admin-service-status">
+          API: <strong>${escapeHtml(readiness.status || "unknown")}</strong>
+          · Database: <strong>${escapeHtml(readiness.database || "unknown")}</strong>
+        </p>
+      ` : ""}
+      <div class="admin-table-wrap">
+        <table class="admin-record-table">
+          <thead><tr><th>Title</th><th>Type</th><th>Status</th><th>Priority</th><th>Assignee</th><th>Due</th>${canManage ? "<th>Action</th>" : ""}</tr></thead>
+          <tbody>${itemRows}</tbody>
+        </table>
+      </div>
+      <p class="form-help">Records are stored persistently. Assignees are entered as names because this platform does not yet have an internal employee directory.</p>
+    </section>
+  `;
+
+  if (!canManage) return items;
+  const form = $("#admin-work-item-form");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = form.querySelector('[type="submit"]');
+    const values = Object.fromEntries(new FormData(form));
+    const itemId = values.record_id;
+    delete values.record_id;
+    values.department = department;
+    if (!values.assignee) values.assignee = null;
+    if (!values.parent_id) values.parent_id = null;
+    if (!values.starts_at) values.starts_at = null;
+    if (!values.due_at) values.due_at = null;
+    submit.disabled = true;
+    try {
+      await api(itemId
+        ? `/api/v1/admin/work-items/${encodeURIComponent(itemId)}`
+        : "/api/v1/admin/work-items", {
+        method: itemId ? "PATCH" : "POST",
+        body: JSON.stringify(values),
+      });
+      showToast(itemId ? "Work record updated." : "Work record saved.");
+      await renderWorkspaceView(department);
+    } catch (error) {
+      showToast(error.message, true);
+      submit.disabled = false;
+    }
+  });
+  for (const editButton of $("#workspace-content").querySelectorAll("[data-edit-work-item]")) {
+    editButton.addEventListener("click", () => {
+      const item = itemMap.get(editButton.dataset.editWorkItem);
+      if (!item) return;
+      form.elements.record_id.value = item.id;
+      form.elements.item_type.value = item.item_type;
+      form.elements.title.value = item.title;
+      form.elements.description.value = item.description;
+      form.elements.parent_id.value = item.parent_id || "";
+      form.elements.status.value = item.status;
+      form.elements.priority.value = item.priority;
+      form.elements.assignee.value = item.assignee || "";
+      form.elements.starts_at.value = item.starts_at || "";
+      form.elements.due_at.value = item.due_at || "";
+      form.querySelector('[type="submit"]').textContent = "Update record";
+      form.querySelector("[data-cancel-record-edit]").hidden = false;
+      form.scrollIntoView({behavior: "smooth", block: "start"});
+    });
+  }
+  form.querySelector("[data-cancel-record-edit]").addEventListener("click", () => {
+    form.reset();
+    form.elements.record_id.value = "";
+    form.querySelector('[type="submit"]').textContent = "Save record";
+    form.querySelector("[data-cancel-record-edit]").hidden = true;
+  });
+  return items;
+}
+
+async function renderAdminCampaignMetrics(dashboard, workItems) {
+  const campaigns = workItems.filter((item) => item.item_type === "campaign");
+  const campaignMap = new Map(campaigns.map((campaign) => [campaign.id, campaign.title]));
+  const data = await api("/api/v1/admin/campaign-metrics");
+  const metrics = data.metrics || [];
+  const metricMap = new Map(metrics.map((metric) => [metric.id, metric]));
+  const rows = metrics.length
+    ? metrics.map((metric) => `
+      <tr>
+        <th scope="row">${escapeHtml(campaignMap.get(metric.campaign_id) || "Campaign")}</th>
+        <td>${escapeHtml(metric.metric_name)}</td>
+        <td>${escapeHtml(metric.metric_value)} ${escapeHtml(metric.unit)}</td>
+        <td>${escapeHtml(formatAdminCalendarDate(metric.measured_at))}</td>
+        <td>${escapeHtml(metric.source)}</td>
+        <td><button class="table-action" type="button" data-edit-campaign-metric="${escapeHtml(metric.id)}">Edit</button></td>
+      </tr>
+    `).join("")
+    : `<tr><td colspan="6">No campaign performance metrics have been entered.</td></tr>`;
+  const campaignOptions = campaigns.map((campaign) =>
+    `<option value="${escapeHtml(campaign.id)}">${escapeHtml(campaign.title)}</option>`
+  ).join("");
+
+  $("#workspace-content").insertAdjacentHTML("beforeend", `
+    <section class="panel">
+      <h2>Campaign performance</h2>
+      <p>Record verified campaign results with their measurement date and source. No analytics provider is connected, so this dashboard does not invent reach or engagement figures.</p>
+      <form class="admin-record-form" id="admin-campaign-metric-form">
+        <input type="hidden" name="record_id">
+        <div class="admin-form-grid">
+          <label>Campaign<select name="campaign_id" required ${campaigns.length ? "" : "disabled"}>
+            ${campaigns.length ? campaignOptions : '<option value="">Create a campaign first</option>'}
+          </select></label>
+          <label>Metric<input name="metric_name" required minlength="2" maxlength="100" placeholder="Reach, clicks, conversions"></label>
+          <label>Value<input name="metric_value" type="number" min="0" step="0.0001" required></label>
+          <label>Unit<input name="unit" required maxlength="24" placeholder="people, clicks, percent"></label>
+          <label>Measured on<input name="measured_at" type="date" required></label>
+          <label>Source<input name="source" required minlength="3" maxlength="200" placeholder="Analytics report or source reference"></label>
+        </div>
+        <div class="admin-form-actions">
+          <button class="submit-button" type="submit" ${campaigns.length ? "" : "disabled"}>Save metric</button>
+          <button class="back-button" type="button" data-cancel-record-edit hidden>Cancel edit</button>
+        </div>
+      </form>
+      <div class="admin-table-wrap">
+        <table class="admin-record-table">
+          <thead><tr><th>Campaign</th><th>Metric</th><th>Value</th><th>Date</th><th>Source</th><th>Action</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </section>
+  `);
+
+  const form = $("#admin-campaign-metric-form");
+  if (!campaigns.length) return;
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = form.querySelector('[type="submit"]');
+    const values = Object.fromEntries(new FormData(form));
+    const metricId = values.record_id;
+    delete values.record_id;
+    submit.disabled = true;
+    try {
+      await api(metricId
+        ? `/api/v1/admin/campaign-metrics/${encodeURIComponent(metricId)}`
+        : "/api/v1/admin/campaign-metrics", {
+        method: metricId ? "PATCH" : "POST",
+        body: JSON.stringify(values),
+      });
+      showToast(metricId ? "Campaign metric updated." : "Campaign metric saved.");
+      await renderWorkspaceView("marketing");
+    } catch (error) {
+      showToast(error.message, true);
+      submit.disabled = false;
+    }
+  });
+  for (const editButton of $("#workspace-content").querySelectorAll("[data-edit-campaign-metric]")) {
+    editButton.addEventListener("click", () => {
+      const metric = metricMap.get(editButton.dataset.editCampaignMetric);
+      if (!metric) return;
+      form.elements.record_id.value = metric.id;
+      form.elements.campaign_id.value = metric.campaign_id;
+      form.elements.metric_name.value = metric.metric_name;
+      form.elements.metric_value.value = metric.metric_value;
+      form.elements.unit.value = metric.unit;
+      form.elements.measured_at.value = metric.measured_at;
+      form.elements.source.value = metric.source;
+      form.querySelector('[type="submit"]').textContent = "Update metric";
+      form.querySelector("[data-cancel-record-edit]").hidden = false;
+      form.scrollIntoView({behavior: "smooth", block: "start"});
+    });
+  }
+  form.querySelector("[data-cancel-record-edit]").addEventListener("click", () => {
+    form.reset();
+    form.elements.record_id.value = "";
+    form.querySelector('[type="submit"]').textContent = "Save metric";
+    form.querySelector("[data-cancel-record-edit]").hidden = true;
+  });
+}
+
+async function renderAdminFinancialRecords(dashboard) {
+  const canManage = dashboard.position === "CFO";
+  const data = await api("/api/v1/admin/financial-records");
+  const records = data.records || [];
+  const recordMap = new Map(records.map((record) => [record.id, record]));
+  const recordRows = records.length
+    ? records.map((record) => `
+      <tr>
+        <th scope="row">${escapeHtml(record.title)}</th>
+        <td>${escapeHtml(record.record_type)}</td>
+        <td>${formatAdminAmount(record.amount, record.currency)}</td>
+        <td>${escapeHtml(formatAdminCalendarDate(record.record_date))}</td>
+        <td>${escapeHtml(record.status)}</td>
+        <td>${escapeHtml(record.reference || "—")}</td>
+        ${canManage ? `<td><button class="table-action" type="button" data-edit-financial-record="${escapeHtml(record.id)}">Edit</button></td>` : ""}
+      </tr>
+    `).join("")
+    : `<tr><td colspan="${canManage ? 7 : 6}">No manual financial records have been entered.</td></tr>`;
+
+  $("#workspace-content").innerHTML = `
+    <section class="panel admin-intro">
+      <h2>Financial management</h2>
+      <p>Subscription billing figures come from recorded invoices. This ledger contains only manually entered finance records.</p>
+      <p class="admin-id-line">Your NYNSA ID: <strong>${escapeHtml(dashboard.nynsa_id || "Unavailable")}</strong></p>
+    </section>
+    ${canManage ? `
+      <section class="panel">
+        <h2>Record a financial item</h2>
+        <form class="admin-record-form" id="admin-financial-record-form">
+          <input type="hidden" name="record_id">
+          <div class="admin-form-grid">
+            <label>Record type<select name="record_type" required>
+              <option value="revenue">Revenue</option><option value="expenditure">Expenditure</option>
+              <option value="budget">Budget</option><option value="commitment">Commitment</option>
+            </select></label>
+            <label>Title<input name="title" required minlength="3" maxlength="160"></label>
+            <label>Amount<input name="amount" type="number" min="0.01" step="0.01" required></label>
+            <label>Currency<input name="currency" required minlength="3" maxlength="3" pattern="[A-Za-z]{3}" value="GHS"></label>
+            <label>Record date<input name="record_date" type="date" required></label>
+            <label>Status<select name="status" required>
+              <option value="planned">Planned</option><option value="recorded" selected>Recorded</option>
+              <option value="void">Void</option>
+            </select></label>
+            <label>Period start<input name="period_start" type="date"></label>
+            <label>Period end<input name="period_end" type="date"></label>
+            <label>Reference<input name="reference" maxlength="200"></label>
+          </div>
+          <label>Description<textarea name="description" maxlength="10000"></textarea></label>
+          <div class="admin-form-actions">
+            <button class="submit-button" type="submit">Save financial record</button>
+            <button class="back-button" type="button" data-cancel-record-edit hidden>Cancel edit</button>
+          </div>
+        </form>
+      </section>
+    ` : ""}
+    <section class="panel">
+      <h2>Financial records</h2>
+      <div class="admin-table-wrap">
+        <table class="admin-record-table">
+          <thead><tr><th>Title</th><th>Type</th><th>Amount</th><th>Date</th><th>Status</th><th>Reference</th>${canManage ? "<th>Action</th>" : ""}</tr></thead>
+          <tbody>${recordRows}</tbody>
+        </table>
+      </div>
+      <p class="form-help">Values are stored as entered and are not reconciled to subscription invoices or treated as equity.</p>
+    </section>
+  `;
+
+  if (!canManage) return;
+  const form = $("#admin-financial-record-form");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = form.querySelector('[type="submit"]');
+    const values = Object.fromEntries(new FormData(form));
+    const recordId = values.record_id;
+    delete values.record_id;
+    for (const field of ["period_start", "period_end", "reference"]) {
+      if (!values[field]) values[field] = null;
+    }
+    submit.disabled = true;
+    try {
+      await api(recordId
+        ? `/api/v1/admin/financial-records/${encodeURIComponent(recordId)}`
+        : "/api/v1/admin/financial-records", {
+        method: recordId ? "PATCH" : "POST",
+        body: JSON.stringify(values),
+      });
+      showToast(recordId ? "Financial record updated." : "Financial record saved.");
+      await renderWorkspaceView("finance");
+    } catch (error) {
+      showToast(error.message, true);
+      submit.disabled = false;
+    }
+  });
+  for (const editButton of $("#workspace-content").querySelectorAll("[data-edit-financial-record]")) {
+    editButton.addEventListener("click", () => {
+      const record = recordMap.get(editButton.dataset.editFinancialRecord);
+      if (!record) return;
+      form.elements.record_id.value = record.id;
+      form.elements.record_type.value = record.record_type;
+      form.elements.title.value = record.title;
+      form.elements.description.value = record.description;
+      form.elements.amount.value = record.amount;
+      form.elements.currency.value = record.currency;
+      form.elements.record_date.value = record.record_date;
+      form.elements.period_start.value = record.period_start || "";
+      form.elements.period_end.value = record.period_end || "";
+      form.elements.reference.value = record.reference || "";
+      form.elements.status.value = record.status;
+      form.querySelector('[type="submit"]').textContent = "Update financial record";
+      form.querySelector("[data-cancel-record-edit]").hidden = false;
+      form.scrollIntoView({behavior: "smooth", block: "start"});
+    });
+  }
+  form.querySelector("[data-cancel-record-edit]").addEventListener("click", () => {
+    form.reset();
+    form.elements.record_id.value = "";
+    form.querySelector('[type="submit"]').textContent = "Save financial record";
+    form.querySelector("[data-cancel-record-edit]").hidden = true;
+  });
+}
+
+async function renderAdminNotifications(dashboard) {
+  if (dashboard.position !== "CEO") {
+    throw new Error("Company notice management is only available to the CEO.");
+  }
+  const data = await api("/api/v1/admin/notifications");
+  const notifications = data.notifications || [];
+  const notificationMap = new Map(notifications.map((item) => [item.id, item]));
+  const notificationRows = notifications.length
+    ? notifications.map((item) => `
+      <article class="admin-notification">
+        <div class="admin-notification-heading">
+          <h3>${escapeHtml(item.title)}</h3>
+          <span class="admin-status">${escapeHtml(item.status)}</span>
+        </div>
+        <p>${escapeHtml(item.body)}</p>
+        <p class="form-help">Audience: ${item.audience_positions.map(escapeHtml).join(", ")}</p>
+        <p class="form-help">Updated ${escapeHtml(formatAdminDate(item.updated_at))}</p>
+        <div class="admin-form-actions">
+          ${item.status !== "withdrawn" ? `<button class="table-action" type="button" data-edit-notification="${escapeHtml(item.id)}">Edit</button>` : ""}
+          ${item.status !== "withdrawn" ? `<button class="table-action" type="button" data-withdraw-notification="${escapeHtml(item.id)}">${item.status === "published" ? "Withdraw" : "Discard draft"}</button>` : ""}
+        </div>
+      </article>
+    `).join("")
+    : "<p>No company notices have been created.</p>";
+  const audienceOptions = [
+    ["CEO", "Chief Executive Officer"],
+    ["CTO", "Chief Technology Officer"],
+    ["COO", "Chief Operating Officer"],
+    ["CFO", "Chief Financial Officer"],
+    ["Head of Marketing & Communications", "Head of Marketing & Communications"],
+  ].map(([value, label]) => `
+    <label class="admin-checkbox-label">
+      <input type="checkbox" name="audience_positions" value="${escapeHtml(value)}">
+      <span>${escapeHtml(label)}</span>
+    </label>
+  `).join("");
+
+  $("#workspace-content").innerHTML = `
+    <section class="panel admin-intro">
+      <h2>Company notices</h2>
+      <p>Create a persistent notice for selected administrator positions. Drafts are private to the CEO; published notices are visible only to their audience.</p>
+      <p class="admin-id-line">Your NYNSA ID: <strong>${escapeHtml(dashboard.nynsa_id || "Unavailable")}</strong></p>
+    </section>
+    <section class="panel">
+      <h2>Compose notice</h2>
+      <form class="admin-record-form" id="admin-notification-form">
+        <input type="hidden" name="record_id">
+        <label>Title<input name="title" required minlength="3" maxlength="160"></label>
+        <label>Message<textarea name="body" required minlength="10" maxlength="10000"></textarea></label>
+        <fieldset class="admin-audience-fieldset">
+          <legend>Audience</legend>
+          <div class="admin-audience-options">${audienceOptions}</div>
+        </fieldset>
+        <label>Status<select name="status" required>
+          <option value="draft">Save as draft</option>
+          <option value="published">Publish now</option>
+        </select></label>
+        <div class="admin-form-actions">
+          <button class="submit-button" type="submit">Save notice</button>
+          <button class="back-button" type="button" data-cancel-notification-edit hidden>Cancel edit</button>
+        </div>
+      </form>
+    </section>
+    <section class="panel">
+      <h2>Notice history</h2>
+      <div class="admin-notification-list">${notificationRows}</div>
+    </section>
+  `;
+
+  const form = $("#admin-notification-form");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = form.querySelector('[type="submit"]');
+    const values = Object.fromEntries(new FormData(form));
+    const notificationId = values.record_id;
+    delete values.record_id;
+    values.audience_positions = [...form.querySelectorAll('[name="audience_positions"]:checked')]
+      .map((input) => input.value);
+    submit.disabled = true;
+    try {
+      await api(notificationId
+        ? `/api/v1/admin/notifications/${encodeURIComponent(notificationId)}`
+        : "/api/v1/admin/notifications", {
+        method: notificationId ? "PATCH" : "POST",
+        body: JSON.stringify(values),
+      });
+      showToast(notificationId ? "Company notice updated." : "Company notice saved.");
+      await renderWorkspaceView("admin-notifications");
+    } catch (error) {
+      showToast(error.message, true);
+      submit.disabled = false;
+    }
+  });
+  for (const editButton of $("#workspace-content").querySelectorAll("[data-edit-notification]")) {
+    editButton.addEventListener("click", () => {
+      const notification = notificationMap.get(editButton.dataset.editNotification);
+      if (!notification) return;
+      form.elements.record_id.value = notification.id;
+      form.elements.title.value = notification.title;
+      form.elements.body.value = notification.body;
+      for (const input of form.querySelectorAll('[name="audience_positions"]')) {
+        input.checked = notification.audience_positions.includes(input.value);
+      }
+      if (notification.status === "published") {
+        form.elements.status.innerHTML = '<option value="published">Published</option>';
+      } else {
+        form.elements.status.innerHTML = '<option value="draft">Save as draft</option><option value="published">Publish now</option>';
+      }
+      form.elements.status.value = notification.status;
+      form.querySelector('[type="submit"]').textContent = "Update notice";
+      form.querySelector("[data-cancel-notification-edit]").hidden = false;
+      form.scrollIntoView({behavior: "smooth", block: "start"});
+    });
+  }
+  for (const withdrawButton of $("#workspace-content").querySelectorAll("[data-withdraw-notification]")) {
+    withdrawButton.addEventListener("click", async () => {
+      if (!window.confirm("Withdraw or discard this notice? It cannot be reopened.")) return;
+    withdrawButton.disabled = true;
+    try {
+      await api(`/api/v1/admin/notifications/${encodeURIComponent(withdrawButton.dataset.withdrawNotification)}`, {
+        method: "PATCH",
+        body: JSON.stringify({status: "withdrawn"}),
+      });
+      showToast("Company notice withdrawn.");
+      await renderWorkspaceView("admin-notifications");
+    } catch (error) {
+      showToast(error.message, true);
+      withdrawButton.disabled = false;
+    }
+    });
+  }
+  form.querySelector("[data-cancel-notification-edit]").addEventListener("click", () => {
+    form.reset();
+    form.elements.record_id.value = "";
+    form.elements.status.innerHTML = '<option value="draft">Save as draft</option><option value="published">Publish now</option>';
+    form.querySelector('[type="submit"]').textContent = "Save notice";
+    form.querySelector("[data-cancel-notification-edit]").hidden = true;
+  });
 }
 
 function renderAdminAccount(dashboard) {

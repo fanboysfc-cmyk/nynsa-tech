@@ -1,5 +1,23 @@
 # NYNSA TECH Implementation Status
 
+## Role-based dashboard release
+
+- The existing administrator authentication, NYNSA ID mapping, session
+  restoration, profile, password-change, and logout workflows remain in place.
+- Role dashboards now use live summary data and persistent department work
+  records. CEO notices are audience-targeted and persistent; CFO entries and
+  Marketing campaign metrics have role-checked data-entry workflows.
+- Migration `20261230220000_admin_management_workflows.sql` adds the work,
+  campaign-metric, financial-record, notice, and audit tables with RLS and
+  before/after audit triggers; it is applied to production.
+- Migration `20261231102323_extend_platform_admin_bootstrap.sql` reopened the
+  production setup window through 2027-01-01 10:43:02 UTC while administrator
+  seats remain available. Ordinary redeployments do not extend it.
+- The login page secondary links are grouped below the form. The main
+  administrator ID/password flow and its recovery/setup destinations remain.
+- See [ADMIN_DASHBOARDS.md](./ADMIN_DASHBOARDS.md) for the initial permission
+  matrix and data-source limitations.
+
 ## Implemented in the repository
 
 - Business username/password sign-in remains separate from the platform administrator portal. Administrators sign in with a database-generated NYNSA ID and password, without mandatory MFA enrollment or authenticator verification. A service-only database function resolves the ID to its private Supabase Auth email; active status, position, and dashboard destination remain database-derived.
@@ -11,7 +29,7 @@
 - Administrator bootstrap credentials are collected only on a separate, clearly labeled first-time setup page. The main sign-in document does not contain the bootstrap form or setup-code field; the setup page explicitly says it is invite-only.
 - FastAPI documentation and OpenAPI routes are disabled when `APP_ENV=production`. Vercel and Render apply a restrictive same-origin Content Security Policy and security headers; API responses are marked `no-store`.
 - Administrator dashboards use authenticated database summary functions with active-session, account, and position checks; administrator MFA is not required. Administrator records and Marketing announcement drafts are self-scoped under RLS; dashboards expose only their position's aggregate metrics and their own revenue allocation.
-- Each administrator dashboard shows that account's NYNSA ID and includes a prominently labeled, illustrative sample-data panel. Account settings support protected name/username changes, Supabase-confirmed recovery-email updates, and password changes; profile edits are enforced by an authenticated role-checked database function.
+- Each administrator dashboard shows that account's NYNSA ID and uses real stored summaries; illustrative sample metrics are not presented. Account settings support protected name/username changes, Supabase-confirmed recovery-email updates, and password changes; profile edits are enforced by an authenticated role-checked database function.
 - Administrator setup links are removed when all five positions are assigned, and the setup page redirects to administrator sign-in without disabling sign-in itself.
 - Revenue allocations use successful subscription invoices only, remain grouped by currency, and show the stated 2% unallocated remainder. Figures are indicative allocations, not payouts or legal equity.
 - Marketing and Communications can save private announcement drafts; drafts are not sent or published.

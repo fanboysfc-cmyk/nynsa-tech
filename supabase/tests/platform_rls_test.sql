@@ -135,6 +135,20 @@ select has_table('nynsa','auth_signin_attempts','sign-in attempt table exists');
 select has_table('nynsa','platform_admin_positions','administrator positions table exists');
 select has_table('nynsa','platform_admin_bootstrap','administrator bootstrap state exists');
 select has_table('nynsa','platform_announcements','administrator announcement drafts exist');
+select has_table('nynsa','platform_admin_work_items','administrator work items exist');
+select has_table('nynsa','platform_admin_campaign_metrics','campaign metrics exist');
+select has_table('nynsa','platform_admin_financial_records','financial records exist');
+select has_table('nynsa','platform_admin_notifications','administrator notifications exist');
+select has_table('nynsa','platform_admin_audit','administrator audit records exist');
+select ok(
+  (select closed_at is null
+     and started_at >= transaction_timestamp() - interval '10 minutes'
+     and expires_at > transaction_timestamp()
+     and expires_at - started_at = interval '24 hours'
+   from nynsa.platform_admin_bootstrap
+   where singleton),
+  'deployment opens the remaining administrator setup window for 24 hours'
+);
 select is(
   (select sum(revenue_share_bps)::int from nynsa.platform_admin_positions),
   9800,
@@ -256,11 +270,28 @@ select ok(exists (
   where schemaname = 'nynsa' and tablename = 'audit_events'
     and policyname = 'audit_member'
 ), 'audit visibility policy exists');
-select is((
-  select count(*)::int
-  from pg_class c join pg_namespace n on n.oid=c.relnamespace
-  where n.nspname='nynsa' and c.relkind='r' and c.relrowsecurity
-), 26, 'all platform tables enable RLS');
+select is(
+  (select count(*)::int
+   from pg_class c join pg_namespace n on n.oid=c.relnamespace
+   where n.nspname='nynsa' and c.relkind='r' and c.relrowsecurity),
+  31,
+  'all tenant and administrator data tables enable RLS'
+);
+select is(
+  (select count(*)::int
+   from pg_class c join pg_namespace n on n.oid=c.relnamespace
+   where n.nspname='nynsa'
+     and c.relname = any(array[
+       'platform_admin_work_items',
+       'platform_admin_campaign_metrics',
+       'platform_admin_financial_records',
+       'platform_admin_notifications',
+       'platform_admin_audit'
+     ])
+     and c.relrowsecurity),
+  5,
+  'every new administrator workflow table enables RLS'
+);
 select is_empty(
   $$
   select 1 from information_schema.role_table_grants
@@ -473,6 +504,40 @@ select is(
   1,
   'Marketing can read its own announcement draft'
 );
+select lives_ok(
+  $$insert into nynsa.platform_admin_work_items(
+      id, department, item_type, title
+    ) values (
+      '30000000-0000-0000-0000-000000000003',
+      'marketing', 'campaign', 'Q1 campaign'
+    )$$,
+  'Marketing can create a persistent campaign'
+);
+select lives_ok(
+  $$insert into nynsa.platform_admin_campaign_metrics(
+      campaign_id, metric_name, metric_value, unit, measured_at, source
+    ) values (
+      '30000000-0000-0000-0000-000000000003',
+      'Reach', 1200, 'people', current_date, 'Verified analytics report'
+    )$$,
+  'Marketing can record a sourced campaign metric'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_audit
+   where resource_scope='marketing' and actor_id=auth.uid()),
+  2,
+  'campaign and metric changes are recorded in the audit log'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_work_items),
+  1,
+  'Marketing can read persistent management work'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_campaign_metrics),
+  1,
+  'Marketing can read its sourced campaign metrics'
+);
 select is(
   nynsa.platform_admin_dashboard_summary()->>'position',
   'Head of Marketing & Communications',
@@ -545,8 +610,407 @@ select is(
   0,
   'COO dashboard exposes operational application aggregates'
 );
+select lives_ok(
+  $$insert into nynsa.platform_admin_work_items(
+      id, department, item_type, title
+    ) values (
+      '30000000-0000-0000-0000-000000000004',
+      'operations', 'task', 'Quarterly operations review'
+    )$$,
+  'COO can create an operations task'
+);
+select lives_ok(
+  $$update nynsa.platform_admin_work_items
+    set title='Updated operations review'
+    where id='30000000-0000-0000-0000-000000000004'$$,
+  'COO can update an operations task'
+);
+select is(
+  (select title from nynsa.platform_admin_work_items
+   where id='30000000-0000-0000-0000-000000000004'),
+  'Updated operations review',
+  'COO update persists within its authorized department'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_audit
+   where resource_scope='operations' and actor_id=auth.uid()),
+  2,
+  'COO can read its operation audit history'
+);
+
+select set_config(
+  'request.jwt.claims',
+  '{"sub":"10000000-0000-0000-0000-000000000006","role":"authenticated","aal":"aal1"}',
+  true
+);
+select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000006',true);
+select lives_ok(
+  $$insert into nynsa.platform_admin_work_items(
+      id, department, item_type, title
+    ) values (
+      '30000000-0000-0000-0000-000000000001',
+      'engineering', 'project', 'Platform engineering project'
+    )$$,
+  'CTO can create an engineering project'
+);
+select lives_ok(
+  $$insert into nynsa.platform_admin_work_items(
+      id, department, item_type, title, parent_id
+    ) values (
+      '30000000-0000-0000-0000-000000000002',
+      'engineering', 'milestone', 'First milestone',
+      '30000000-0000-0000-0000-000000000001'
+    )$$,
+  'CTO can attach a milestone to an engineering project'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_work_items
+   where department='engineering'),
+  2,
+  'CTO can read persistent engineering work items'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_audit
+   where resource_scope='engineering' and actor_id=auth.uid()),
+  2,
+  'work-item creation is recorded with an administrator actor'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_audit
+   where resource_scope='marketing'),
+  0,
+  'CTO cannot read Marketing audit details'
+);
+select throws_ok(
+  $$insert into nynsa.platform_admin_work_items(
+      department, item_type, title
+    ) values ('marketing', 'campaign', 'Unauthorized campaign')$$,
+  '42501',
+  'new row violates row-level security policy for table "platform_admin_work_items"',
+  'CTO cannot create Marketing records'
+);
+select throws_ok(
+  $$insert into nynsa.platform_admin_financial_records(
+      record_type, title, amount, currency, record_date
+    ) values ('expenditure', 'Unauthorized expense', 100, 'GHS', current_date)$$,
+  '42501',
+  'new row violates row-level security policy for table "platform_admin_financial_records"',
+  'CTO cannot create financial records'
+);
+
+select set_config(
+  'request.jwt.claims',
+  '{"sub":"10000000-0000-0000-0000-000000000007","role":"authenticated","aal":"aal1"}',
+  true
+);
+select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000007',true);
+select lives_ok(
+  $$insert into nynsa.platform_admin_financial_records(
+      record_type, title, amount, currency, record_date
+    ) values ('expenditure', 'Hosting renewal', 1250.00, 'GHS', current_date)$$,
+  'CFO can create a persistent financial record'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_financial_records),
+  1,
+  'CFO can read the financial ledger'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_campaign_metrics),
+  1,
+  'CFO can view sourced Marketing performance metrics'
+);
+select lives_ok(
+  $$update nynsa.platform_admin_campaign_metrics
+    set metric_value=9999$$,
+  'CFO update attempt on Marketing metrics is safely filtered by RLS'
+);
+select is(
+  (select metric_value from nynsa.platform_admin_campaign_metrics),
+  1200::numeric,
+  'CFO cannot modify Marketing performance metrics'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_audit
+   where resource_scope='finance' and actor_id=auth.uid()),
+  1,
+  'financial changes are recorded for the CFO audit view'
+);
+select throws_ok(
+  $$insert into nynsa.platform_admin_notifications(
+      title, body, audience_positions, status
+    ) values ('Unauthorized notice', 'A message for administrators.', array['CFO'], 'published')$$,
+  '42501',
+  'new row violates row-level security policy for table "platform_admin_notifications"',
+  'CFO cannot create CEO-managed notifications'
+);
+select throws_ok(
+  $$insert into nynsa.platform_admin_campaign_metrics(
+      campaign_id, metric_name, metric_value, unit, measured_at, source
+    ) values (
+      '30000000-0000-0000-0000-000000000003',
+      'Reach', 1, 'people', current_date, 'Unauthorized source'
+    )$$,
+  '42501',
+  'new row violates row-level security policy for table "platform_admin_campaign_metrics"',
+  'CFO cannot modify Marketing performance metrics'
+);
+
+select set_config(
+  'request.jwt.claims',
+  '{"sub":"10000000-0000-0000-0000-000000000009","role":"authenticated","aal":"aal1"}',
+  true
+);
+select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000009',true);
+select is(
+  (select count(*)::int from nynsa.platform_admin_work_items),
+  4,
+  'CEO has oversight read access to department work'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_financial_records),
+  1,
+  'CEO can review financial records'
+);
+select throws_ok(
+  $$insert into nynsa.platform_admin_work_items(
+      department, item_type, title
+    ) values ('operations', 'task', 'CEO writes operations')$$,
+  '42501',
+  'new row violates row-level security policy for table "platform_admin_work_items"',
+  'CEO oversight does not grant department write access'
+);
+select lives_ok(
+  $$insert into nynsa.platform_admin_notifications(
+      title, body, audience_positions, status
+    ) values
+      ('Private draft', 'This message is not yet published.', array['CTO'], 'draft'),
+      ('CFO notice', 'This published finance notice is for the CFO.', array['CFO'], 'published'),
+      ('CTO notice', 'This published engineering notice is for the CTO.', array['CTO'], 'published'),
+      ('Marketing notice', 'This published campaign notice is for Marketing.', array['Head of Marketing & Communications'], 'published')$$,
+  'CEO can save drafts and publish audience-targeted notices'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_notifications),
+  4,
+  'CEO can see all notice states'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_audit
+   where resource_scope='notifications' and actor_id=auth.uid()),
+  4,
+  'notice creation is recorded in the administrator audit log'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_audit),
+  11,
+  'CEO can review all administrator audit history'
+);
+
+select set_config(
+  'request.jwt.claims',
+  '{"sub":"10000000-0000-0000-0000-000000000008","role":"authenticated","aal":"aal1"}',
+  true
+);
+select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000008',true);
+select is(
+  (select count(*)::int from nynsa.platform_admin_notifications),
+  1,
+  'Marketing sees only the published notice addressed to Marketing'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_audit
+   where resource_scope='finance'),
+  0,
+  'Marketing cannot read finance audit details'
+);
+
+select set_config(
+  'request.jwt.claims',
+  '{"sub":"10000000-0000-0000-0000-000000000010","role":"authenticated","aal":"aal1"}',
+  true
+);
+select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000010',true);
+select is(
+  (select count(*)::int from nynsa.platform_admin_notifications),
+  0,
+  'COO cannot read notices addressed to other positions'
+);
+
+select set_config(
+  'request.jwt.claims',
+  '{"sub":"10000000-0000-0000-0000-000000000006","role":"authenticated","aal":"aal1"}',
+  true
+);
+select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000006',true);
+select is(
+  (select count(*)::int from nynsa.platform_admin_notifications),
+  1,
+  'CTO sees only the published notice addressed to the CTO'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_financial_records),
+  0,
+  'CTO cannot read detailed financial records'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_audit
+   where resource_scope='finance'),
+  0,
+  'CTO cannot read financial audit details'
+);
+select lives_ok(
+  $$update nynsa.platform_admin_financial_records
+    set amount=9999
+    where title='Hosting renewal'$$,
+  'CTO update attempt on CFO records is safely filtered by RLS'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_work_items
+   where department='operations'),
+  1,
+  'CTO can read COO work without gaining permission to modify it'
+);
+
+select set_config(
+  'request.jwt.claims',
+  '{"sub":"10000000-0000-0000-0000-000000000007","role":"authenticated","aal":"aal1"}',
+  true
+);
+select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000007',true);
+select is(
+  (select count(*)::int from nynsa.platform_admin_notifications),
+  1,
+  'CFO sees only published notices addressed to the CFO'
+);
+select lives_ok(
+  $$update nynsa.platform_admin_financial_records
+    set status='void'
+    where title='Hosting renewal'$$,
+  'CFO can update an authorized financial record'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_audit
+   where resource_scope='finance' and actor_id=auth.uid()),
+  2,
+  'financial updates record before-and-after audit entries'
+);
+
+select set_config(
+  'request.jwt.claims',
+  '{"sub":"10000000-0000-0000-0000-000000000001","role":"authenticated","aal":"aal2"}',
+  true
+);
+select set_config('request.jwt.claim.sub','10000000-0000-0000-0000-000000000001',true);
+select is(
+  (select count(*)::int from nynsa.platform_admin_work_items),
+  0,
+  'business owners cannot read administrator work items'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_financial_records),
+  0,
+  'business owners cannot read administrator financial records'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_campaign_metrics),
+  0,
+  'business owners cannot read administrator campaign metrics'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_notifications),
+  0,
+  'business owners cannot read administrator notices'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_audit),
+  0,
+  'business owners cannot read administrator audit records'
+);
+select lives_ok(
+  $$update nynsa.platform_admin_work_items
+    set title='Unauthorized business update'$$,
+  'business-owner work-item update is filtered by RLS'
+);
+select lives_ok(
+  $$update nynsa.platform_admin_campaign_metrics
+    set metric_value=9999$$,
+  'business-owner campaign-metric update is filtered by RLS'
+);
+select lives_ok(
+  $$update nynsa.platform_admin_financial_records
+    set amount=9999$$,
+  'business-owner financial-record update is filtered by RLS'
+);
+select lives_ok(
+  $$update nynsa.platform_admin_notifications
+    set title='Unauthorized business update'$$,
+  'business-owner notification update is filtered by RLS'
+);
+select throws_ok(
+  $$insert into nynsa.platform_admin_work_items(department, item_type, title)
+    values ('operations', 'task', 'Unauthorized business task')$$,
+  'P0001',
+  'active administrator session required',
+  'business owners cannot create administrator work'
+);
+select throws_ok(
+  $$insert into nynsa.platform_admin_financial_records(
+      record_type, title, amount, currency
+    ) values ('expenditure', 'Unauthorized business expense', 1, 'GHS')$$,
+  'P0001',
+  'active administrator session required',
+  'business owners cannot create administrator financial records'
+);
+select throws_ok(
+  $$insert into nynsa.platform_admin_notifications(
+      title, body, audience_positions
+    ) values ('Unauthorized business notice', 'Not an administrator notice.', array['CEO'])$$,
+  'P0001',
+  'active administrator session required',
+  'business owners cannot create administrator notifications'
+);
+select ok(
+  not has_table_privilege('authenticated','nynsa.platform_admin_audit','INSERT')
+  and not has_table_privilege('authenticated','nynsa.platform_admin_audit','UPDATE')
+  and not has_table_privilege('authenticated','nynsa.platform_admin_audit','DELETE'),
+  'business users have no direct administrator audit write privileges'
+);
 
 reset role;
+select is(
+  (select count(*)::int from nynsa.platform_admin_work_items
+   where title='Unauthorized business update'),
+  0,
+  'business-owner updates do not change administrator work'
+);
+select is(
+  (select metric_value from nynsa.platform_admin_campaign_metrics),
+  1200::numeric,
+  'business-owner updates do not change Marketing metrics'
+);
+select is(
+  (select amount from nynsa.platform_admin_financial_records
+   where title='Hosting renewal'),
+  1250.00::numeric,
+  'CTO and business-owner updates do not change financial records'
+);
+select is(
+  (select status from nynsa.platform_admin_financial_records
+   where title='Hosting renewal'),
+  'void',
+  'CFO can update the financial record status'
+);
+select is(
+  (select count(*)::int from nynsa.platform_admin_notifications
+   where title='Unauthorized business update'),
+  0,
+  'business-owner updates do not change administrator notifications'
+);
+delete from nynsa.platform_admin_notifications
+where created_by='10000000-0000-0000-0000-000000000009';
+delete from nynsa.platform_admin_work_items
+where created_by='10000000-0000-0000-0000-000000000010';
 delete from nynsa.platform_admins
 where user_id in (
   '10000000-0000-0000-0000-000000000009',

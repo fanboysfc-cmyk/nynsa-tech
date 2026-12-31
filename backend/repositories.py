@@ -269,6 +269,187 @@ class SupabasePlatformRepository(SupabaseRepository):
             raise RepositoryError("Administrator announcement response is invalid")
         return records[0]
 
+    async def _list_platform_admin_records(
+        self,
+        table: str,
+        select: str,
+        params: dict[str, str],
+    ) -> list[dict[str, Any]]:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.get(
+                f"{self.base_url}/rest/v1/{table}",
+                headers=self.headers(),
+                params={"select": select, **params},
+            )
+        records = self.handle(response)
+        if not isinstance(records, list):
+            raise RepositoryError("Administrator records response is invalid")
+        return records
+
+    async def _create_platform_admin_record(
+        self,
+        table: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(
+                f"{self.base_url}/rest/v1/{table}",
+                headers={**self.headers(), "Prefer": "return=representation"},
+                json=payload,
+            )
+        records = self.handle(response)
+        if not isinstance(records, list) or not records or not isinstance(records[0], dict):
+            raise RepositoryError("Administrator record response is invalid")
+        return records[0]
+
+    async def _update_platform_admin_record(
+        self,
+        table: str,
+        record_id: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.patch(
+                f"{self.base_url}/rest/v1/{table}",
+                headers={**self.headers(), "Prefer": "return=representation"},
+                params={"id": f"eq.{record_id}", "select": "*"},
+                json=payload,
+            )
+        records = self.handle(response)
+        if not isinstance(records, list):
+            raise RepositoryError("Administrator record response is invalid")
+        if not records:
+            raise RecordNotFound("Administrator record not found")
+        return records[0]
+
+    async def list_platform_admin_work_items(
+        self,
+        department: str | None = None,
+    ) -> list[dict[str, Any]]:
+        params = {
+            "order": "due_at.asc.nullslast,updated_at.desc",
+            "limit": "500",
+        }
+        if department:
+            params["department"] = f"eq.{department}"
+        return await self._list_platform_admin_records(
+            "platform_admin_work_items",
+            "id,department,item_type,title,description,parent_id,status,priority,assignee,"
+            "starts_at,due_at,created_at,updated_at",
+            params,
+        )
+
+    async def create_platform_admin_work_item(
+        self,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        return await self._create_platform_admin_record(
+            "platform_admin_work_items",
+            payload,
+        )
+
+    async def update_platform_admin_work_item(
+        self,
+        item_id: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        return await self._update_platform_admin_record(
+            "platform_admin_work_items",
+            item_id,
+            payload,
+        )
+
+    async def list_platform_admin_campaign_metrics(self) -> list[dict[str, Any]]:
+        return await self._list_platform_admin_records(
+            "platform_admin_campaign_metrics",
+            "id,campaign_id,metric_name,metric_value,unit,measured_at,source,created_at,updated_at",
+            {"order": "measured_at.desc,updated_at.desc", "limit": "500"},
+        )
+
+    async def create_platform_admin_campaign_metric(
+        self,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        return await self._create_platform_admin_record(
+            "platform_admin_campaign_metrics",
+            payload,
+        )
+
+    async def update_platform_admin_campaign_metric(
+        self,
+        metric_id: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        return await self._update_platform_admin_record(
+            "platform_admin_campaign_metrics",
+            metric_id,
+            payload,
+        )
+
+    async def list_platform_admin_financial_records(self) -> list[dict[str, Any]]:
+        return await self._list_platform_admin_records(
+            "platform_admin_financial_records",
+            "id,record_type,title,description,amount,currency,record_date,period_start,"
+            "period_end,reference,status,created_at,updated_at",
+            {"order": "record_date.desc,updated_at.desc", "limit": "500"},
+        )
+
+    async def create_platform_admin_financial_record(
+        self,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        return await self._create_platform_admin_record(
+            "platform_admin_financial_records",
+            payload,
+        )
+
+    async def update_platform_admin_financial_record(
+        self,
+        record_id: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        return await self._update_platform_admin_record(
+            "platform_admin_financial_records",
+            record_id,
+            payload,
+        )
+
+    async def list_platform_admin_notifications(self) -> list[dict[str, Any]]:
+        return await self._list_platform_admin_records(
+            "platform_admin_notifications",
+            "id,title,body,audience_positions,status,published_at,withdrawn_at,"
+            "created_at,updated_at",
+            {"order": "updated_at.desc", "limit": "100"},
+        )
+
+    async def list_platform_admin_audit(self) -> list[dict[str, Any]]:
+        return await self._list_platform_admin_records(
+            "platform_admin_audit",
+            "id,actor_id,actor_position,actor_display_name,resource_scope,"
+            "resource_type,resource_id,operation,created_at",
+            {"order": "created_at.desc", "limit": "100"},
+        )
+
+    async def create_platform_admin_notification(
+        self,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        return await self._create_platform_admin_record(
+            "platform_admin_notifications",
+            payload,
+        )
+
+    async def update_platform_admin_notification(
+        self,
+        notification_id: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        return await self._update_platform_admin_record(
+            "platform_admin_notifications",
+            notification_id,
+            payload,
+        )
+
     async def is_active_session(self, session_id: str, user_id: str) -> bool:
         async with httpx.AsyncClient(timeout=10) as client:
             response = await client.post(
